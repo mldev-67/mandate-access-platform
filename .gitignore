@@ -37,3 +37,5 @@ MERIDIAN_LOG.md
 # OS junk
 .DS_Store
 Thumbs.db
+
+!infra/nginx.conf
