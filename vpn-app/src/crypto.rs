@@ -39,7 +39,7 @@ impl Default for AppState {
     fn default() -> Self {
         Self {
             theme_dark: false,
-            enroll_server: "https://203.0.113.10:443".into(),
+            enroll_server: "https://portal.sever.net".into(),
             auto_open_portal: false,
             allow_lab_tls: true,
             selected_id: None,
@@ -184,10 +184,26 @@ fn state_path() -> PathBuf {
 
 pub fn load_state() -> AppState {
     let path = state_path();
-    fs::read_to_string(path)
+    let mut state: AppState = fs::read_to_string(&path)
         .ok()
         .and_then(|s| serde_json::from_str(&s).ok())
-        .unwrap_or_default()
+        .unwrap_or_default();
+
+    let mut migrated = false;
+    if state.enroll_server.contains(":8443") || state.enroll_server.contains("sever.test") {
+        state.enroll_server = "https://portal.sever.net".into();
+        migrated = true;
+    }
+    for p in &mut state.profiles {
+        if p.portal_url.contains("sever.test") || p.portal_url.contains(":8443") {
+            p.portal_url = "https://portal.sever.net/".into();
+            migrated = true;
+        }
+    }
+    if migrated {
+        let _ = save_state(&state);
+    }
+    state
 }
 
 pub fn save_state(state: &AppState) -> Result<(), String> {

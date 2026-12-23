@@ -104,7 +104,7 @@ pub fn enroll_device(
 ) -> Result<VpnProfile, String> {
     let base = server_url.trim().trim_end_matches('/');
     if base.is_empty() || (!base.starts_with("https://") && !base.starts_with("http://")) {
-        return Err("Укажите адрес сервера (например, https://203.0.113.10:443)".into());
+        return Err("Укажите адрес сервера (например, https://portal.sever.net)".into());
     }
     if code.trim().len() < 8 {
         return Err("Введите одноразовый код активации (SVR-...)".into());

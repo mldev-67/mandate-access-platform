@@ -158,12 +158,13 @@ pub fn macos_trust_command() -> String {
 }
 
 pub fn open_portal(url: &str) {
-    let target = if url.starts_with("https://") {
-        url
+    let normalized = url.replace("sever.test", "sever.net");
+    let target = if normalized.starts_with("https://") && !normalized.contains(":8443") {
+        normalized
     } else {
-        "https://portal.sever.net/"
+        "https://portal.sever.net/".to_string()
     };
-    let _ = open::that(target);
+    let _ = open::that(&target);
 }
 
 fn temp_conf_path() -> PathBuf {

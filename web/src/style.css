@@ -296,18 +296,65 @@ pre { white-space: pre-wrap; padding: 16px; border-radius: 13px; background: var
 .fired .who b,.fired .who small,.fired > svg,.fired .avatar { color: var(--red) }
 .fired .avatar { background: var(--red-bg); border-color: color-mix(in srgb,var(--red),transparent 72%) }
 .steps {
-  display: flex; gap: 13px; flex-wrap: wrap; padding: 0; list-style: none;
+  display: flex; align-items: center; gap: 8px; flex-wrap: wrap;
+  padding: 10px 12px; margin: 12px 0; list-style: none;
+  background: var(--surface, #f8fafc); border: 1px solid var(--line); border-radius: 14px;
   font-size: 13px; color: var(--quiet); font-weight: 650;
 }
-.steps li { display: inline-flex; align-items: center; gap: 7px }
-.steps li::before {
-  content: ''; display: inline-block; flex: none; height: 8px; width: 8px;
-  border: 1px solid currentColor; border-radius: 50%;
+.steps li.step-pill {
+  display: inline-flex; align-items: center; gap: 7px;
+  padding: 6px 12px; border-radius: 999px;
+  border: 1px solid var(--line); background: #fff; color: var(--quiet);
 }
-.steps .done,.steps .current { color: var(--link) }
-.steps .done::before,.steps .current::before { background: currentColor }
-.steps .current { font-weight: 800 }
-.steps .current::before { box-shadow: 0 0 0 4px var(--tint) }
+.steps li.step-pill .step-dot {
+  display: inline-grid; place-items: center; width: 20px; height: 20px;
+  border-radius: 50%; font-size: 11px; font-weight: 800;
+  border: 1px solid currentColor; background: transparent;
+}
+.steps li.step-pill.done {
+  color: #0b6e4f; border-color: color-mix(in srgb, #0b6e4f, transparent 62%);
+  background: #ecfdf3;
+}
+.steps li.step-pill.done .step-dot {
+  background: #0b6e4f; border-color: #0b6e4f; color: #fff;
+}
+.steps li.step-pill.current {
+  color: var(--link); border-color: color-mix(in srgb, var(--link), transparent 50%);
+  background: var(--tint); font-weight: 800;
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--link), transparent 88%);
+}
+.steps li.step-pill.current .step-dot {
+  background: var(--link); border-color: var(--link); color: #fff;
+}
+.steps li.step-arrow {
+  color: var(--quiet); font-size: 15px; font-weight: 700; padding-inline: 2px;
+}
+.steps li.step-arrow.done { color: var(--link) }
+.person-groups { display: flex; flex-direction: column; gap: 18px }
+.person-group {
+  border: 1.5px solid color-mix(in srgb, var(--line), var(--text) 12%);
+  border-radius: 18px;
+  background: var(--panel, #fff);
+  overflow: hidden;
+  box-shadow: 0 4px 16px rgba(15, 23, 42, 0.04);
+}
+.person-group-head {
+  display: flex; align-items: center; justify-content: space-between; gap: 12px;
+  padding: 13px 16px;
+  background: color-mix(in srgb, var(--tint), #ffffff 55%);
+  border-bottom: 1px solid var(--line);
+}
+.person-group-count {
+  font-size: 12px; font-weight: 750; color: var(--link);
+  background: #fff; border: 1px solid color-mix(in srgb, var(--link), transparent 72%);
+  border-radius: 999px; padding: 4px 10px; white-space: nowrap;
+}
+.person-group-body { display: flex; flex-direction: column; gap: 12px; padding: 14px 16px }
+.person-group-body > .block {
+  border: 1px solid var(--line); border-radius: 14px;
+  padding: 14px 16px; margin: 0; background: var(--surface, #fff);
+}
+.person-group-body > .block + .block { margin-top: 0 }
 
 /* Вход и окна */
 .screen { display: grid; place-items: center; min-height: 100dvh; padding: 18px }

@@ -4,7 +4,7 @@ import { Notify } from './Notify'
 import { Organization, Team, Transfer, Accounts, Database, UnitField, Grafana, VpnInvites } from './Administration'
 import { Audit } from './Audit'
 import { FnsPanel, FnsStatus } from './Fns'
-import React, { useEffect, useState, useRef, type ReactNode } from 'react'
+import React, { Fragment, useEffect, useState, useRef, type ReactNode } from 'react'
 import { createRoot } from 'react-dom/client'
 import { BrowserRouter, useNavigate, useLocation, Link } from 'react-router'
 import { QueryClient, QueryClientProvider, useQuery } from '@tanstack/react-query'
@@ -102,19 +102,19 @@ const tabs = {
 type Tab = keyof typeof tabs
 const basic: Tab[] = ['me', 'mandates', 'access', 'office', 'tickets', 'assistant']
 const navigation: Record<string, Tab[]> = {
-  sysadmin: ['accounts', 'devices'],
-  dba: ['database'],
-  manager: ['team', 'access', 'office'],
-  hr: ['employees', 'seals', 'cases', 'powers', 'tasks'],
-  director: ['sign', 'powers', 'access', 'tasks', 'shipment'],
-  security: ['control', 'access', 'devices', 'employees', 'powers', 'seals', 'cases', 'events'],
-  it: ['tickets', 'equipment'],
+  sysadmin: ['accounts', 'devices', 'mandates'],
+  dba: ['database', 'mandates'],
+  manager: ['team', 'access', 'office', 'mandates'],
+  hr: ['employees', 'seals', 'cases', 'powers', 'tasks', 'mandates'],
+  director: ['sign', 'powers', 'mandates', 'access', 'tasks', 'shipment'],
+  security: ['control', 'access', 'devices', 'employees', 'powers', 'seals', 'cases', 'events', 'mandates'],
+  it: ['tickets', 'equipment', 'mandates'],
   legal: ['mandates'],
   employee: basic,
   warehouse: [...basic, 'shipment'],
   accountant: [...basic, 'shipment'],
   receiver: [...basic, 'shipment'],
-  audit: ['events', 'powers', 'cases', 'seals'],
+  audit: ['events', 'powers', 'cases', 'seals', 'mandates'],
 }
 const rejection: Field = ['comment', 'Причина', 'textarea']
 const revisionNote: Field = ['comment', 'Что исправить', 'textarea']
@@ -441,7 +441,6 @@ function Portal({ user, onLock }: { user: User; onLock: () => void }) {
       if (r.status < 500) pending.current.delete(tag)
       if (!r.ok) {
         if (path === 'logout') setLeaving(false)
-        if (r.status === 428) setStepUpNeeded(true)
         setError(val.message || 'Запрос отклонён')
         if (r.status === 503 && path.endsWith('/sign')) await result.refetch()
         return false
@@ -482,7 +481,10 @@ function Portal({ user, onLock }: { user: User; onLock: () => void }) {
     }
   }
   const home = nav[0]
-  const title = (k: Tab) => (k === 'mandates' && nav.includes('me') ? 'Заявка на МЧД' : tabs[k][0])
+  const title = (k: Tab) =>
+    k === 'mandates' && !['legal', 'director', 'hr', 'security', 'audit'].includes(role)
+      ? 'Заявка на МЧД'
+      : tabs[k][0]
   const entry = (id: string) =>
     d.powers
       .filter((p) => p.person === id)
@@ -560,8 +562,13 @@ function Portal({ user, onLock }: { user: User; onLock: () => void }) {
       title: m ? 'Исправить заявку' : 'Заявка на МЧД',
       path: m ? 'mandates/' + m.id + '/resubmit' : 'mandates',
       submit: 'Отправить юристу',
-      help: 'Выберите типовой шаблон или заполните вручную. Заявку проверит юрист, затем подпишет директор доверителя.',
+      help: director
+        ? 'Выберите сотрудника (или себя). После проверки юристом документ повторно поступит вам на подпись.'
+        : legal
+          ? 'Выберите типовой шаблон или заполните вручную. Вашу заявку проверит другой юрист, затем подпишет директор.'
+          : 'Выберите типовой шаблон или заполните вручную. Заявку проверит юрист, затем подпишет директор доверителя.',
       fields: [
+        ...(!m && director ? ([['person', 'Сотрудник (на кого оформляется МЧД)', 'person', person]] as Field[]) : []),
         ...(m || !d.mandateTemplates?.length ? [] : ([['template', 'Шаблон полномочий', 'template']] as Field[])),
         ['scope', scope[1], 'textarea', m?.scope ?? firstTemplate?.scope ?? requestedScope],
         ['exclusions', 'Ограничения (исключения)', 'textarea', m?.exclusions ?? firstTemplate?.exclusions ?? ''],
@@ -587,10 +594,29 @@ function Portal({ user, onLock }: { user: User; onLock: () => void }) {
               Фильтры{activeFilterCount ? ' · ' + activeFilterCount : ''}
             </button>
             {isHr && (
-              <button className="primary" onClick={newEmployee}>
-                <I icon={faPlus} />
-                Принять сотрудника
-              </button>
+              <>
+                <button
+                  onClick={() =>
+                    confirm({
+                      title: 'Новое подразделение',
+                      path: 'units',
+                      submit: 'Создать подразделение',
+                      fields: [
+                        ['name', 'Название'],
+                        ['parent', 'Вышестоящее подразделение', 'parent', ''],
+                        ['manager', 'Руководитель', 'manager', ''],
+                      ],
+                    })
+                  }
+                >
+                  <I icon={faSitemap} />
+                  Создать подразделение
+                </button>
+                <button className="primary" onClick={newEmployee}>
+                  <I icon={faPlus} />
+                  Принять сотрудника
+                </button>
+              </>
             )}
           </div>
         </div>
@@ -1148,7 +1174,7 @@ function Portal({ user, onLock }: { user: User; onLock: () => void }) {
   function rights(e: Person) {
     const { canSign, ready, missing } = signing(e)
     return (
-      <Panel title="Полномочия в ELMA">
+      <Panel title="Полномочия в документообороте">
         <Item title="Право подписи в системе" text="Договоры поставки">
           <Badge>{canSign ? 'Выдано' : 'Нет'}</Badge>
         </Item>
@@ -1196,20 +1222,37 @@ function Portal({ user, onLock }: { user: User; onLock: () => void }) {
       <div className="block" key={m.id}>
         {powerDetails(m, m)}
         {index != null && (
-          <ol className="steps">
+          <ol className="steps" aria-label="Статус прохождения заявки">
             {['Юрист', 'Директор', 'ФНС'].map((step, i) => (
-              <li
-                className={index > i ? 'done' : i === index ? 'current' : ''}
-                aria-current={index === i ? 'step' : undefined}
-                key={step}
-              >
-                {step}
-              </li>
+              <Fragment key={step}>
+                {i > 0 && (
+                  <li className={'step-arrow' + (index >= i ? ' done' : '')} aria-hidden="true">
+                    →
+                  </li>
+                )}
+                <li
+                  className={
+                    'step-pill ' +
+                    (index > i ? 'done' : i === index ? 'current' : 'waiting')
+                  }
+                  aria-current={index === i ? 'step' : undefined}
+                >
+                  <span className="step-dot" aria-hidden="true">
+                    {index > i ? '✓' : i + 1}
+                  </span>
+                  {step}
+                </li>
+              </Fragment>
             ))}
           </ol>
         )}
         {power && <FnsStatus power={power} />}
-        {legal && m.stage === 'legal' && (
+        {legal && m.stage === 'legal' && m.person === person && (
+          <p className="alert" role="status">
+            Это ваша собственная заявка на МЧД — её должен проверить и согласовать другой юрист.
+          </p>
+        )}
+        {legal && m.stage === 'legal' && m.person !== person && (
           <form
             key={m.id + '-' + m.revision}
             className="stack"
@@ -1257,7 +1300,7 @@ function Portal({ user, onLock }: { user: User; onLock: () => void }) {
           </p>
         )}
         <div className="actions">
-          {m.person === person && m.stage === 'returned' && (
+          {(m.person === person || director) && m.stage === 'returned' && (
             <button className="primary" onClick={() => newMandate(m)}>
               Исправить заявку
             </button>
@@ -1466,7 +1509,7 @@ function Portal({ user, onLock }: { user: User; onLock: () => void }) {
     const { canSign, ready, missing } = signing(self)
     return (
       <>
-        <Panel title="Документы ELMA">
+        <Panel title="Документооборот «Север»">
           {tomsk && (
             <Item
               title="Договор поставки № 18"
@@ -1504,7 +1547,7 @@ function Portal({ user, onLock }: { user: User; onLock: () => void }) {
         </Panel>
         {!location.hostname.startsWith('office.') && (
           <a href="https://office.sever.net/auth/login" target="_blank" rel="noopener noreferrer">
-            Открыть ELMA через единый вход <I icon={faArrowUpRightFromSquare} />
+            Открыть документооборот через единый вход <I icon={faArrowUpRightFromSquare} />
           </a>
         )}
       </>
@@ -1538,6 +1581,40 @@ function Portal({ user, onLock }: { user: User; onLock: () => void }) {
     ((tab === 'powers' || tab === 'me') && pickedPower?.id) ||
     (tab === 'seals' && pickedSeal?.id) ||
     ''
+  function groupedByPerson<T extends { id: string; person: string }>(
+    items: T[],
+    renderItem: (item: T) => ReactNode,
+    label: (n: number) => string,
+  ) {
+    const groups = new Map<string, T[]>()
+    for (const item of items) {
+      const list = groups.get(item.person)
+      if (list) list.push(item)
+      else groups.set(item.person, [item])
+    }
+    return (
+      <div className="person-groups">
+        {[...groups.entries()].map(([pid, list]) => {
+          const emp = d.employees.find((e) => e.id === pid)
+          return (
+            <section className="person-group" key={pid}>
+              <header className="person-group-head">
+                <span className="who">
+                  <Avatar name={emp?.name || pid} />
+                  <span>
+                    <b>{emp?.name || name(pid)}</b>
+                    <small>{[emp?.job, emp?.dept].filter(Boolean).join(' · ') || 'Сотрудник'}</small>
+                  </span>
+                </span>
+                <span className="person-group-count">{label(list.length)}</span>
+              </header>
+              <div className="person-group-body">{list.map(renderItem)}</div>
+            </section>
+          )
+        })}
+      </div>
+    )
+  }
   function contents(self: Person) {
     switch (tab) {
       case 'assistant':
@@ -1596,15 +1673,13 @@ function Portal({ user, onLock }: { user: User; onLock: () => void }) {
       case 'me':
         return pickedPower ? <Panel>{power(pickedPower)}</Panel> : card(self)
       case 'powers':
-        return (
+        return pickedPower ? (
+          <Panel>{power(pickedPower)}</Panel>
+        ) : d.powers.length ? (
+          groupedByPerson(d.powers, power, (n) => `${n} МЧД`)
+        ) : (
           <Panel>
-            {pickedPower ? (
-              power(pickedPower)
-            ) : d.powers.length ? (
-              d.powers.map(power)
-            ) : (
-              <Empty>Доверенностей нет</Empty>
-            )}
+            <Empty>Доверенностей нет</Empty>
           </Panel>
         )
       case 'seals':
@@ -1624,13 +1699,17 @@ function Portal({ user, onLock }: { user: User; onLock: () => void }) {
                 </p>
               </Panel>
             )}
-            <Panel>
-              {mandates.length ? (
-                mandates.map(mandate)
-              ) : (
-                <Empty>{nav.includes('me') ? 'Вы ещё не запрашивали доверенности' : 'Новых заявок нет'}</Empty>
-              )}
-            </Panel>
+            {mandates.length ? (
+              groupedByPerson(mandates, mandate, (n) => `${n} заяв.`)
+            ) : (
+              <Panel>
+                <Empty>
+                  {!['legal', 'director', 'hr', 'security', 'audit'].includes(role)
+                    ? 'Вы ещё не запрашивали доверенности'
+                    : 'Новых заявок нет'}
+                </Empty>
+              </Panel>
+            )}
             {role === 'legal' && <CounterpartyNotices org={org.id} csrf={user.csrf} role={role} />}
           </>
         )
@@ -1657,12 +1736,20 @@ function Portal({ user, onLock }: { user: User; onLock: () => void }) {
                 </div>
               </div>
             )}
-            <Panel title="Доверенности">
-              {signingQueue.length ? signingQueue.map(power) : <Empty>Все документы обработаны</Empty>}
+            <Panel title="Доверенности на обработку">
+              {signingQueue.length ? (
+                groupedByPerson(signingQueue, power, (n) => `${n} МЧД`)
+              ) : (
+                <Empty>Все документы обработаны</Empty>
+              )}
             </Panel>
             {d.powers.some((p) => p.syncStatus === 'confirmed') && (
               <Panel title="Ответы ФНС">
-                {d.powers.filter((p) => p.syncStatus === 'confirmed').map(power)}
+                {groupedByPerson(
+                  d.powers.filter((p) => p.syncStatus === 'confirmed'),
+                  power,
+                  (n) => `${n} ответ.`,
+                )}
               </Panel>
             )}
           </>
@@ -1935,11 +2022,11 @@ function Portal({ user, onLock }: { user: User; onLock: () => void }) {
           <Grafana />
         </div>
       )
-    if (tab === 'mandates' && nav.includes('me'))
+    if (tab === 'mandates' && !d.isLegalClientView)
       return (
         <button className="primary" onClick={() => newMandate()}>
           <I icon={faPlus} />
-          Подать заявку
+          {director ? 'Оформить заявку на МЧД' : 'Подать заявку'}
         </button>
       )
     if (tab === 'access' && (nav.includes('me') || role === 'manager'))
@@ -2030,7 +2117,7 @@ function Portal({ user, onLock }: { user: User; onLock: () => void }) {
         ) : ['dept', 'unit', 'manager', 'parent'].includes(type) ? (
           <UnitField data={d} form={form} name={key} value={value} />
         ) : type === 'person' ? (
-          <select {...common} defaultValue="">
+          <select {...common} defaultValue={value ?? ''}>
             <option disabled value="">
               Выберите сотрудника
             </option>

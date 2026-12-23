@@ -111,31 +111,8 @@ pub async fn handle(
         reply
     } else {
         let parts = path.split('/').collect::<Vec<_>>();
-        // Require fresh step-up authentication (within 5 min) for critical actions.
-        let needs_step_up = matches!(
-            parts.as_slice(),
-            ["powers", _, "sign" | "revoke"]
-                | ["employments", _, "dismiss"]
-                | ["cases", _, "review"]
-        );
-        if needs_step_up {
-            let rem = auth::step_up_fresh(db, &h).await?;
-            if rem <= 0 {
-                audit(
-                    db,
-                    &org,
-                    &u.login,
-                    "Требуется повторное подтверждение",
-                    command_name(&parts),
-                )
-                .await?;
-                tx.commit().await?;
-                return Err(Error(
-                    428,
-                    "Требуется повторное подтверждение входа (пароль и TOTP)",
-                ));
-            }
-        }
+        // Step-up re-authentication (HTTP 428) is disabled per product requirement:
+        // an active authenticated portal session is sufficient for in-app actions.
         // Roll back even partial changes before persisting a denial. No
         // failed command is cached as an idempotent success.
         let mut changes = db.begin().await?;
@@ -496,13 +473,31 @@ async fn apply(
             )
         }
         ["mandates"] | ["mandates", _, "resubmit"] => {
-            u.allow(&["employee", "warehouse", "accountant", "receiver"])?;
+            // Any direct employee of the company may submit an MChD request.
+            // A director may also file a request on behalf of another active employee
+            // (after legal review it still returns to the director for signing).
+            require(!u.via_legal_link, denied())?;
             // Reject any attempt to substitute the principal organization via payload.
             for k in ["org", "principal", "company"] {
                 if let Some(val) = v.get(k).and_then(V::as_str) {
                     require(val == org, denied())?;
                 }
             }
+            let target_person: String = if u.role == "director" && path.len() == 1 {
+                if let Some(pid) = v
+                    .get("person")
+                    .and_then(V::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                {
+                    employee(db, u, pid).await?;
+                    pid.to_string()
+                } else {
+                    u.person.clone()
+                }
+            } else {
+                u.person.clone()
+            };
             let scope = field(v, "scope")?;
             let end = until(v)?;
             let reason = field(v, "reason")?;
@@ -514,12 +509,12 @@ async fn apply(
                 "SELECT EXISTS(SELECT FROM mandate_request WHERE person=$1 AND stage='legal' AND scope=$2
                    UNION ALL SELECT FROM power WHERE person=$1 AND scope=$2 AND (status IN ('registering','revoking')
                      OR (status NOT IN ('revoked','cancelled') AND until_date>=current_date)))"
-            ).bind(&u.person).bind(scope).fetch_one(&mut *db).await?,Error(409,"Заявка или доверенность уже существует"))?;
+            ).bind(&target_person).bind(scope).fetch_one(&mut *db).await?,Error(409,"Заявка или доверенность уже существует"))?;
             let id: String = if let Some(id) = path.get(1) {
                 scalar(
                     "UPDATE mandate_request SET stage='legal',scope=$1,reason=$2,until_date=$3,exclusions=coalesce($7,exclusions),
                         operator=NULL,counsel=NULL,counsel_org=NULL,counsel_dept=NULL,comment=NULL,revision=revision+1
-                        WHERE org=$4 AND id=$5 AND person=$6 AND stage='returned' RETURNING id",
+                        WHERE org=$4 AND id=$5 AND (person=$6 OR $8) AND stage='returned' RETURNING id",
                 )
                 .bind(scope)
                 .bind(reason)
@@ -528,6 +523,7 @@ async fn apply(
                 .bind(id)
                 .bind(&u.person)
                 .bind(exclusions)
+                .bind(u.role == "director")
                 .fetch_one(db)
                 .await?
             } else {
@@ -536,7 +532,7 @@ async fn apply(
                         VALUES($1,$2,$3,$4,$5,$6) RETURNING id",
                 )
                 .bind(org)
-                .bind(&u.person)
+                .bind(&target_person)
                 .bind(scope)
                 .bind(reason)
                 .bind(end)
@@ -566,7 +562,13 @@ async fn apply(
             .await?
             .ok_or(Error(409, "Этап или версия заявки изменились"))?;
             let person: &str = r.get("person");
-            require(person != u.person, denied())?;
+            require(
+                person != u.person,
+                Error(
+                    403,
+                    "Нельзя согласовывать собственную заявку на МЧД — передайте другому юристу",
+                ),
+            )?;
             employee(db, u, person).await?;
             if *action == "return" {
                 let comment = field(v, "comment")?;
