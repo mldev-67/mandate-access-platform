@@ -1,0 +1,1288 @@
+use super::*;
+use sqlx::Connection;
+pub(crate) fn field<'a>(v: &'a V, k: &str) -> Result<&'a str> {
+    v[k].as_str()
+        .map(str::trim)
+        .filter(|x| !x.is_empty() && x.len() <= 500 && !x.chars().any(char::is_control))
+        .ok_or_else(invalid)
+}
+fn confirm_number(v: &V, number: &str) -> Result<()> {
+    require(
+        v["confirmNumber"].as_str().map(str::trim) == Some(number),
+        Error(
+            422,
+            "Табельный номер не совпадает. Сверьте компанию и карточку сотрудника.",
+        ),
+    )
+}
+fn revision(v: &V) -> Result<i32> {
+    v["revision"]
+        .as_i64()
+        .and_then(|n| i32::try_from(n).ok())
+        .filter(|n| *n > 0)
+        .ok_or_else(invalid)
+}
+fn until(v: &V) -> Result<NaiveDate> {
+    let d = field(v, "until")?
+        .parse::<NaiveDate>()
+        .map_err(|_| invalid())?;
+    require(d >= Utc::now().date_naive(), invalid())?;
+    Ok(d)
+}
+async fn employee(db: &mut PgConnection, u: &User, id: &str) -> Result<()> {
+    require(
+        scalar::<_, bool>("select true from employee where org=$1 and id=$2 and active and (fired is null or fired>now()) for update")
+            .bind(&u.org)
+            .bind(id)
+            .fetch_optional(db)
+            .await?
+            .is_some(),
+        Error(409, "Сотрудник не работает в этой компании"),
+    )
+}
+// Never include untrusted route segments or the submitted body in denial logs.
+fn command_name(parts: &[&str]) -> &'static str {
+    match parts {
+        ["workspace", ..] => "Общение и файлы",
+        ["notifications", _, "handed"] => "Вручение уведомления",
+        ["accounts", _, "logout"] => "Завершение сеансов",
+        ["units", ..] => "Управление отделами",
+        ["employees", _, "transfer"] => "Перевод сотрудника",
+        ["employees"] => "Приём сотрудника",
+        ["employees", _, "certificate"] => "Учёт сертификата",
+        ["cases", _, "correct"] => "Исправление увольнения",
+        ["cases", _, "review"] => "Проверка исправления увольнения",
+        ["employees", _, "suspend"] => "Приостановка сотрудника",
+        ["employees", _, "resume"] => "Возврат сотрудника в штат",
+        ["employments", _, "cancel"] => "Отмена приказа",
+        ["employments", _, "dismiss"] => "Увольнение сотрудника",
+        ["fns"] => "Настройка имитатора ФНС",
+        ["mandates"] => "Заявка на МЧД",
+        ["mandates", _, "resubmit"] => "Повторная подача заявки на МЧД",
+        ["mandates", _, "return"] => "Возврат заявки на МЧД",
+        ["mandates", _, _] => "Проверка заявки на МЧД",
+        ["powers", _, "sign"] => "Подписание МЧД",
+        ["powers", _, "reject"] => "Возврат МЧД",
+        ["powers", _, "revoke"] => "Отзыв МЧД",
+        ["requests"] => "Заявка на доступ",
+        ["requests", _, "decisions"] => "Согласование доступа",
+        ["grants", _, "close"] => "Закрытие доступа",
+        ["devices", _, "revoke"] => "Отзыв профиля VPN",
+        ["seals", _, _] => "Учёт печати",
+        ["resources", "approval", "approve"] => "Согласование закупки",
+        ["resources", "contract", "sign"] => "Подписание договора",
+        ["shipment", _] => "Обработка поставки",
+        ["network", "toggle"] => "Управление офисной сетью",
+        ["tickets", ..] => "Обращение в поддержку",
+        ["equipment", ..] => "Учёт техники",
+        _ => "Команда портала",
+    }
+}
+
+pub async fn handle(
+    State(pool): State<PgPool>,
+    Path((org, path)): Path<(String, String)>,
+    h: HeaderMap,
+    Json(data): Json<V>,
+) -> Result<Response> {
+    let key = header(&h, "idempotency-key");
+    require(!key.is_empty() && key.len() < 120, invalid())?;
+    let hash = digest(&format!("{org}/{path}/{data}"));
+    let mut tx = pool.begin().await?;
+    let db = &mut *tx;
+    q("select id from org where id=$1 for update")
+        .bind(&org)
+        .fetch_one(&mut *db)
+        .await?;
+    let u = user(db, &h, &org, true).await?;
+    tenant(db, &org).await?;
+    let reply = if let Some((old, reply)) = sqlx::query_as::<_, (String, V)>(
+        "select hash,reply from commands where actor=$1 and key=$2",
+    )
+    .bind(&u.login)
+    .bind(key)
+    .fetch_optional(&mut *db)
+    .await?
+    {
+        require(
+            old == hash,
+            Error(409, "Этот ключ использован для другой команды"),
+        )?;
+        reply
+    } else {
+        let parts = path.split('/').collect::<Vec<_>>();
+        // Require fresh step-up authentication (within 5 min) for critical actions.
+        let needs_step_up = matches!(
+            parts.as_slice(),
+            ["powers", _, "sign" | "revoke"]
+                | ["employments", _, "dismiss"]
+                | ["cases", _, "review"]
+        );
+        if needs_step_up {
+            let rem = auth::step_up_fresh(db, &h).await?;
+            if rem <= 0 {
+                audit(
+                    db,
+                    &org,
+                    &u.login,
+                    "Требуется повторное подтверждение",
+                    command_name(&parts),
+                )
+                .await?;
+                tx.commit().await?;
+                return Err(Error(
+                    428,
+                    "Требуется повторное подтверждение входа (пароль и TOTP)",
+                ));
+            }
+        }
+        // Roll back even partial changes before persisting a denial. No
+        // failed command is cached as an idempotent success.
+        let mut changes = db.begin().await?;
+        let (action, id, mut reply) =
+            match apply(&mut changes, &u, &parts, &data, header(&h, "if-match")).await {
+                Ok(result) => {
+                    changes.commit().await?;
+                    result
+                }
+                Err(err @ Error(403, _)) => {
+                    changes.rollback().await?;
+                    audit(db, &org, &u.login, "Отказ в доступе", command_name(&parts)).await?;
+                    tx.commit().await?;
+                    return Err(err);
+                }
+                Err(err) => return Err(err),
+            };
+        reply["id"] = json!(id);
+        reply["message"] = json!(action);
+        audit(db, &org, &u.login, action, &id).await?;
+        if reply["code"].is_null() {
+            q("insert into commands values($1,$2,$3,$4)")
+                .bind(&u.login)
+                .bind(key)
+                .bind(hash)
+                .bind(&reply)
+                .execute(&mut *db)
+                .await?;
+        }
+        reply
+    };
+    tx.commit().await?;
+    Ok((
+        if reply["operationId"].is_string() {
+            StatusCode::ACCEPTED
+        } else {
+            StatusCode::OK
+        },
+        Json(reply),
+    )
+        .into_response())
+}
+pub(crate) type Outcome = (&'static str, String, V);
+pub(crate) fn done(message: &'static str, id: &str) -> Result<Outcome> {
+    Ok((message, id.to_owned(), json!({})))
+}
+async fn apply(
+    db: &mut PgConnection,
+    u: &User,
+    path: &[&str],
+    v: &V,
+    version: &str,
+) -> Result<Outcome> {
+    let org = &u.org;
+    let actor = &u.login;
+    // Cross-entity legal link allows ONLY reviewing mandate requests of the linked client.
+    if u.via_legal_link && !matches!(path, ["mandates", _, "approve" | "return"]) {
+        return Err(denied());
+    }
+    match path {
+        ["workspace", rest @ ..] => workspace::apply(db, u, rest, v).await,
+        ["notifications", id, "handed"] => crate::notify::handed(db, u, id, v).await,
+        ["accounts", _, "logout"] | ["units", ..] | ["employees", _, "transfer"] => {
+            admin::apply(db, u, path, v).await
+        }
+        ["employees"] => {
+            u.allow(&["hr"])?;
+            require(
+                v.get("role").is_none() && v.get("login").is_none() && v.get("org").is_none(),
+                denied(),
+            )?;
+            let dataset: String = scalar("SELECT dataset FROM org WHERE id=$1")
+                .bind(org)
+                .fetch_one(&mut *db)
+                .await?;
+            let (login, inn, snils, req_status): (
+                Option<String>,
+                Option<&str>,
+                Option<&str>,
+                &str,
+            ) = if dataset == "meridian" {
+                let inn_opt = v["inn"].as_str().map(str::trim).filter(|s| !s.is_empty());
+                let snils_opt = v["snils"].as_str().map(str::trim).filter(|s| !s.is_empty());
+                if let Some(i) = inn_opt {
+                    require(
+                        i.len() == 12 && i.bytes().all(|x| x.is_ascii_digit()),
+                        invalid(),
+                    )?;
+                }
+                if let Some(s) = snils_opt {
+                    require(
+                        s.len() == 11 && s.bytes().all(|x| x.is_ascii_digit()),
+                        invalid(),
+                    )?;
+                }
+                let st = if inn_opt.is_some() && snils_opt.is_some() {
+                    "present"
+                } else {
+                    "missing_source"
+                };
+                (None, inn_opt, snils_opt, st)
+            } else {
+                // A single pool of pre-provisioned identities is shared between companies.
+                q("select pg_advisory_xact_lock(1512)")
+                    .execute(&mut *db)
+                    .await?;
+                let l: String = scalar("select login from account a where login like 'staff%' and not exists(select from assigned_login e where e.login=a.login) order by length(login),login limit 1 for update").fetch_optional(&mut *db).await?.ok_or(Error(409,"Все учебные учётные записи заняты"))?;
+                let i = field(v, "inn")?;
+                let s = field(v, "snils")?;
+                require(
+                    i.len() == 12
+                        && s.len() == 11
+                        && i.bytes().chain(s.bytes()).all(|x| x.is_ascii_digit()),
+                    invalid(),
+                )?;
+                (Some(l), Some(i), Some(s), "present")
+            };
+            let city = v["city"]
+                .as_str()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_owned);
+            q("INSERT INTO department(org,name) VALUES($1,$2) ON CONFLICT(org,name) DO NOTHING")
+                .bind(org)
+                .bind(field(v, "dept")?)
+                .execute(&mut *db)
+                .await?;
+            let id: String = scalar("insert into employee(org,login,name,number,job,dept,city,inn,snils,requisites_status,active) values($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,true) returning id")
+                .bind(org)
+                .bind(&login)
+                .bind(field(v, "name")?)
+                .bind(field(v, "number")?)
+                .bind(field(v, "job")?)
+                .bind(field(v, "dept")?)
+                .bind(&city)
+                .bind(inn)
+                .bind(snils)
+                .bind(req_status)
+                .fetch_one(db)
+                .await?;
+            Ok(("Создана карточка", id, json!({"login":login})))
+        }
+        ["employees", id, "certificate"] => {
+            u.allow(&["hr"])?;
+            require(*id != u.person, denied())?;
+            employee(db, u, id).await?;
+            q("update employee set cert=$1,version=version+1 where id=$2")
+                .bind(until(v)?)
+                .bind(id)
+                .execute(db)
+                .await?;
+            done("Сертификат учтён", id)
+        }
+        ["employees", id, "suspend"] => {
+            u.allow(&["hr"])?;
+            require(*id != u.person, denied())?;
+            let reason = field(v, "reason")?;
+            let leave_until: Option<NaiveDate> = match v["until"].as_str().map(str::trim) {
+                Some(s) if !s.is_empty() => {
+                    let d = s.parse::<NaiveDate>().map_err(|_| invalid())?;
+                    require(d >= Utc::now().date_naive(), invalid())?;
+                    Some(d)
+                }
+                _ => None,
+            };
+            let row = q(
+                "select login,number,active,status from employee where org=$1 and id=$2 for update",
+            )
+            .bind(org)
+            .bind(id)
+            .fetch_one(&mut *db)
+            .await?;
+            confirm_number(v, row.get("number"))?;
+            require(
+                row.get::<bool, _>("active") && row.get::<&str, _>("status") == "active",
+                Error(409, "Приостановить можно только действующего сотрудника"),
+            )?;
+            q("update employee set status='suspended',leave_reason=$1,leave_until=$2,can_sign=false,version=version+1 where org=$3 and id=$4")
+                .bind(reason)
+                .bind(leave_until)
+                .bind(org)
+                .bind(id)
+                .execute(&mut *db)
+                .await?;
+            // Close active sessions only if the person has no other active employment.
+            if let Some(emp_login) = row.get::<Option<String>, _>("login")
+                && !scalar::<_, bool>("select exists(select from employed where login=$1)")
+                    .bind(&emp_login)
+                    .fetch_one(&mut *db)
+                    .await?
+            {
+                q("delete from session where profile in (select profile from device where login=$1)")
+                    .bind(&emp_login)
+                    .execute(&mut *db)
+                    .await?;
+                q("delete from challenge where profile in (select profile from device where login=$1)")
+                    .bind(&emp_login)
+                    .execute(&mut *db)
+                    .await?;
+            }
+            done("Доступ сотрудника временно приостановлен", id)
+        }
+        ["employees", id, "resume"] => {
+            u.allow(&["hr"])?;
+            require(*id != u.person, denied())?;
+            let updated = q(
+                "update employee set status='active',leave_reason=NULL,leave_until=NULL,version=version+1
+                 where org=$1 and id=$2 and active and status='suspended' returning id",
+            )
+            .bind(org)
+            .bind(id)
+            .fetch_optional(&mut *db)
+            .await?;
+            require(
+                updated.is_some(),
+                Error(409, "Сотрудник не находится в приостановке"),
+            )?;
+            done(
+                "Сотрудник возвращён в штат без автовосстановления права подписи",
+                id,
+            )
+        }
+        ["cases", id, action @ ("correct" | "review")] => correct_case(db, u, id, action, v).await,
+        ["employments", id, "cancel"] => {
+            u.allow(&["hr"])?;
+            require(*id != u.person, denied())?;
+            let order = field(v, "orderNo")?;
+            let reason = field(v, "reasonCode")?;
+            let conflict = || {
+                Error(
+                    409,
+                    "Можно отменить только будущий приказ с указанным номером",
+                )
+            };
+            // Lock in the same order as the scheduled dismissal worker. Recheck
+            // the wall clock after waiting for the employee lock.
+            q("SELECT id FROM employee WHERE org=$1 AND id=$2 FOR UPDATE")
+                .bind(org)
+                .bind(id)
+                .fetch_one(&mut *db)
+                .await?;
+            q(
+                "UPDATE employee SET fired=NULL, order_no=NULL, version=version+1
+               WHERE org=$1 AND id=$2 AND order_no=$3 AND active AND fired>clock_timestamp()
+               RETURNING id",
+            )
+            .bind(org)
+            .bind(id)
+            .bind(order)
+            .fetch_optional(&mut *db)
+            .await?
+            .ok_or_else(conflict)?;
+            let case: String = scalar(
+                "UPDATE dismissal SET cancelled=clock_timestamp(),cancelled_by=$4,cancel_reason=$5
+                 WHERE org=$1 AND person=$2 AND order_no=$3 AND cancelled IS NULL RETURNING id",
+            )
+            .bind(org)
+            .bind(id)
+            .bind(order)
+            .bind(actor)
+            .bind(reason)
+            .fetch_optional(db)
+            .await?
+            .ok_or_else(conflict)?;
+            done("Будущий приказ об увольнении отменён", &case)
+        }
+        ["employments", id, "dismiss"] => {
+            u.allow(&["hr"])?;
+            require(*id != u.person, denied())?;
+            let order = field(v, "orderNo")?;
+            let reason = field(v, "reasonCode")?;
+            let when = match v["effectiveAt"].as_str() {
+                Some(s) if !s.is_empty() => {
+                    s.parse::<chrono::DateTime<Utc>>().map_err(|_| invalid())?
+                }
+                _ => Utc::now(),
+            };
+            let row=q("select login,number,order_no,version,active from employee where org=$1 and id=$2 for update").bind(org).bind(id).fetch_one(&mut *db).await?;
+            confirm_number(v, row.get("number"))?;
+            if let Some(old) = row.get::<Option<String>, _>("order_no") {
+                require(old == order, Error(409, "Приказ уже оформлен"))?;
+                let case: String =
+                    scalar("select id from dismissal where person=$1 and cancelled is null and corrected is null")
+                        .bind(id)
+                        .fetch_one(db)
+                        .await?;
+                return Ok(("Приказ уже оформлен", case.clone(), json!({"caseId":case})));
+            }
+            require(row.get::<bool, _>("active"), invalid())?;
+            require(
+                version.is_empty()
+                    || version.trim_matches('"') == row.get::<i32, _>("version").to_string(),
+                Error(412, "Карточка изменилась. Обновите данные"),
+            )?;
+            let immediate = when <= Utc::now();
+            q("update employee set fired=$1,order_no=$2,active=$3,status=CASE WHEN $3 THEN status ELSE 'fired' END,leave_reason=NULL,leave_until=NULL,version=version+1 where id=$4")
+                .bind(when)
+                .bind(order)
+                .bind(!immediate)
+                .bind(id)
+                .execute(&mut *db)
+                .await?;
+            let case: String = scalar(
+                "insert into dismissal(org,person,actor,reason,order_no,effective) values($1,$2,$3,$4,$5,$6) returning id",
+            )
+            .bind(org)
+            .bind(id)
+            .bind(actor)
+            .bind(reason)
+            .bind(order)
+            .bind(when)
+            .fetch_one(&mut *db)
+            .await?;
+            if immediate {
+                let emp_login: Option<String> = row.get("login");
+                worker::offboard(db, org, id, emp_login.as_deref()).await?;
+            }
+            let tasks =
+                scalar::<_, String>("select id from task where person=$1 and closed is null")
+                    .bind(id)
+                    .fetch_all(db)
+                    .await?;
+            Ok((
+                if immediate {
+                    "Доступ заблокирован"
+                } else {
+                    "Приказ запланирован"
+                },
+                case.clone(),
+                json!({"caseId":case,"accessBlockedAt":when,"pendingTaskIds":tasks}),
+            ))
+        }
+        ["fns"] => {
+            u.allow(&["security"])?;
+            let mode = field(v, "mode")?;
+            require(matches!(mode, "online" | "lost" | "offline"), invalid())?;
+            q("UPDATE org SET fns_mode=$1 WHERE id=$2")
+                .bind(mode)
+                .bind(org)
+                .execute(&mut *db)
+                .await?;
+            if mode == "online" {
+                q(
+                    "UPDATE operation SET due=now() WHERE org=$1 AND done IS NULL
+                   AND kind IN ('sign','revoke') AND sync_status IN ('lost','offline')",
+                )
+                .bind(org)
+                .execute(db)
+                .await?;
+            }
+            done(
+                match mode {
+                    "online" => "Связь с имитатором ФНС восстановлена",
+                    "offline" => "Имитатор ФНС недоступен",
+                    _ => "Имитатор ФНС принимает документы без ответа",
+                },
+                mode,
+            )
+        }
+        ["mandates"] | ["mandates", _, "resubmit"] => {
+            u.allow(&["employee", "warehouse", "accountant", "receiver"])?;
+            // Reject any attempt to substitute the principal organization via payload.
+            for k in ["org", "principal", "company"] {
+                if let Some(val) = v.get(k).and_then(V::as_str) {
+                    require(val == org, denied())?;
+                }
+            }
+            let scope = field(v, "scope")?;
+            let end = until(v)?;
+            let reason = field(v, "reason")?;
+            let exclusions = v["exclusions"]
+                .as_str()
+                .map(str::trim)
+                .filter(|s| !s.is_empty() && s.len() <= 300 && !s.chars().any(char::is_control));
+            require(!scalar::<_,bool>(
+                "SELECT EXISTS(SELECT FROM mandate_request WHERE person=$1 AND stage='legal' AND scope=$2
+                   UNION ALL SELECT FROM power WHERE person=$1 AND scope=$2 AND (status IN ('registering','revoking')
+                     OR (status NOT IN ('revoked','cancelled') AND until_date>=current_date)))"
+            ).bind(&u.person).bind(scope).fetch_one(&mut *db).await?,Error(409,"Заявка или доверенность уже существует"))?;
+            let id: String = if let Some(id) = path.get(1) {
+                scalar(
+                    "UPDATE mandate_request SET stage='legal',scope=$1,reason=$2,until_date=$3,exclusions=coalesce($7,exclusions),
+                        operator=NULL,counsel=NULL,counsel_org=NULL,counsel_dept=NULL,comment=NULL,revision=revision+1
+                        WHERE org=$4 AND id=$5 AND person=$6 AND stage='returned' RETURNING id",
+                )
+                .bind(scope)
+                .bind(reason)
+                .bind(end)
+                .bind(org)
+                .bind(id)
+                .bind(&u.person)
+                .bind(exclusions)
+                .fetch_one(db)
+                .await?
+            } else {
+                scalar(
+                    "INSERT INTO mandate_request(org,person,scope,reason,until_date,exclusions)
+                        VALUES($1,$2,$3,$4,$5,$6) RETURNING id",
+                )
+                .bind(org)
+                .bind(&u.person)
+                .bind(scope)
+                .bind(reason)
+                .bind(end)
+                .bind(exclusions)
+                .fetch_one(db)
+                .await?
+            };
+            done("Заявка направлена юристу компании", &id)
+        }
+        ["mandates", _, "forward" | "generate"] => Err(denied()),
+        ["mandates", req, action @ ("approve" | "return")] => {
+            u.allow(&["legal"])?;
+            // Reject any attempt to substitute the principal organization via payload.
+            for k in ["org", "principal", "company"] {
+                if let Some(val) = v.get(k).and_then(V::as_str) {
+                    require(val == org, denied())?;
+                }
+            }
+            let r = q(
+                "SELECT person,until_date,exclusions FROM mandate_request WHERE org=$1 AND id=$2
+                     AND stage='legal' AND power IS NULL AND revision=$3 FOR UPDATE",
+            )
+            .bind(org)
+            .bind(req)
+            .bind(revision(v)?)
+            .fetch_optional(&mut *db)
+            .await?
+            .ok_or(Error(409, "Этап или версия заявки изменились"))?;
+            let person: &str = r.get("person");
+            require(person != u.person, denied())?;
+            employee(db, u, person).await?;
+            if *action == "return" {
+                let comment = field(v, "comment")?;
+                remember_return(db, u, req, comment).await?;
+                q("UPDATE mandate_request SET stage='returned',counsel=$2,counsel_org=$3,counsel_dept=$4,comment=$5,revision=revision+1
+                   WHERE id=$1")
+                    .bind(req)
+                    .bind(actor)
+                    .bind(&u.home_org)
+                    .bind(&u.legal_dept)
+                    .bind(comment)
+                    .execute(db)
+                    .await?;
+                return done("Заявка возвращена сотруднику", req);
+            }
+            let end: NaiveDate = r.get("until_date");
+            require(
+                end >= Utc::now().date_naive(),
+                Error(409, "Срок истёк. Верните заявку для уточнения даты"),
+            )?;
+            let scope = field(v, "scope")?;
+            let holder_row = q("SELECT name,number FROM employee WHERE org=$1 AND id=$2")
+                .bind(org)
+                .bind(person)
+                .fetch_one(&mut *db)
+                .await?;
+            let name: String = holder_row.get("name");
+            let number: String = holder_row.get("number");
+            let exclusions: Option<String> = r.get("exclusions");
+            let org_title: String = scalar("SELECT title FROM org WHERE id=$1")
+                .bind(org)
+                .fetch_one(&mut *db)
+                .await?;
+            require(
+                !scalar::<_, bool>(
+                    "SELECT EXISTS(SELECT FROM power WHERE person=$1 AND scope=$2
+                    AND (status IN ('registering','revoking')
+                    OR (status NOT IN ('revoked','cancelled') AND until_date>=current_date)))",
+                )
+                .bind(person)
+                .bind(scope)
+                .fetch_one(&mut *db)
+                .await?,
+                Error(409, "Уже есть доверенность с этими полномочиями"),
+            )?;
+            let id = format!("МЧД-{}", uid()[..8].to_uppercase());
+            let excl_xml = exclusions
+                .as_deref()
+                .map(|e| format!("<Exclusions>{}</Exclusions>", quick_xml::escape::escape(e)))
+                .unwrap_or_default();
+            let xml = format!(
+                "<Power id=\"{id}\" company=\"{org}\" principal=\"{}\" holder=\"{}\" number=\"{}\" until=\"{end}\" demo=\"true\"><Scope>{}</Scope>{excl_xml}</Power>",
+                quick_xml::escape::escape(&org_title),
+                quick_xml::escape::escape(&name),
+                quick_xml::escape::escape(&number),
+                quick_xml::escape::escape(scope)
+            );
+            q("INSERT INTO power(id,org,person,scope,until_date,xml) VALUES($1,$2,$3,$4,$5,$6)")
+                .bind(&id)
+                .bind(org)
+                .bind(person)
+                .bind(scope)
+                .bind(end)
+                .bind(xml)
+                .execute(&mut *db)
+                .await?;
+            q("UPDATE mandate_request SET stage='xml',power=$1,scope=$3,counsel=$4,counsel_org=$5,counsel_dept=$6,revision=revision+1
+               WHERE id=$2")
+                .bind(&id)
+                .bind(req)
+                .bind(scope)
+                .bind(actor)
+                .bind(&u.home_org)
+                .bind(&u.legal_dept)
+                .execute(db)
+                .await?;
+            done("Передано директору на подпись", &id)
+        }
+        ["powers", id, action @ ("sign" | "reject" | "revoke")] => {
+            u.allow(&["director"])?;
+            for k in ["org", "principal", "company"] {
+                if let Some(val) = v.get(k).and_then(V::as_str) {
+                    require(val == org, denied())?;
+                }
+            }
+            let row = q("select * from power where org=$1 and id=$2 for update")
+                .bind(org)
+                .bind(id)
+                .fetch_one(&mut *db)
+                .await?;
+            let holder: &str = row.get("person");
+            if *action == "sign" {
+                require_fns(db, u, holder, row.get("scope")).await?;
+                require(scalar::<_,bool>("SELECT EXISTS(SELECT FROM employed WHERE id=$1 AND org=$2 AND role='director' AND cert>=current_date)")
+                    .bind(&u.person).bind(org).fetch_one(&mut *db).await?,Error(403,"Нужен действующий сертификат директора"))?;
+                require(scalar::<_,bool>("select exists(select from mandate_request m join power p on m.power=p.id where m.stage='xml' and m.counsel is not null and m.org=p.org and m.person=p.person and m.scope=p.scope and m.until_date=p.until_date and p.id=$1 and m.counsel<>$2)").bind(id).bind(actor).fetch_one(&mut *db).await?,denied())?;
+            }
+            let revoke = *action == "revoke";
+            require(holder != u.person, denied())?;
+            require(
+                row.get::<&str, _>("status") == if revoke { "active" } else { "draft" },
+                Error(409, "Доверенность уже обработана"),
+            )?;
+            require(
+                version.is_empty()
+                    || version.trim_matches('"') == row.get::<i32, _>("version").to_string(),
+                Error(412, "Версия доверенности изменилась"),
+            )?;
+            if !revoke {
+                employee(db, u, holder).await?;
+            }
+            if *action == "reject" {
+                let comment = field(v, "comment")?;
+                let req:String=scalar("SELECT id FROM mandate_request WHERE org=$1 AND power=$2 AND stage='xml' FOR UPDATE")
+                    .bind(org).bind(id).fetch_optional(&mut *db).await?.ok_or(Error(409,"Заявка не найдена или уже обработана"))?;
+                remember_return(db, u, &req, comment).await?;
+                q("UPDATE power SET status='cancelled',receipt=$2,version=version+1 WHERE id=$1")
+                    .bind(id)
+                    .bind(comment)
+                    .execute(&mut *db)
+                    .await?;
+                q(
+                    "UPDATE mandate_request SET power=NULL,stage='returned',comment=$2,
+                   revision=revision+1 WHERE id=$1",
+                )
+                .bind(req)
+                .bind(comment)
+                .execute(db)
+                .await?;
+                return done("Заявка возвращена сотруднику", id);
+            }
+            if !revoke {
+                require(
+                    row.get::<NaiveDate, _>("until_date") >= Utc::now().date_naive(),
+                    invalid(),
+                )?;
+            }
+            let signature = digest(&format!("{actor}:{}:{action}", row.get::<&str, _>("xml")));
+            q("update power set status=$1,version=version+1,receipt=null,signature=coalesce(signature,$2),issued_by=coalesce(issued_by,$3) where id=$4").bind(if revoke{"revoking"}else{"registering"}).bind(signature).bind(actor).bind(id).execute(&mut *db).await?;
+            let op: String =
+                scalar("insert into operation(org,kind,object) values($1,$2,$3) returning id")
+                    .bind(org)
+                    .bind(action)
+                    .bind(id)
+                    .fetch_one(db)
+                    .await?;
+            Ok((
+                if revoke {
+                    "Подпись заблокирована. Отзыв в очереди"
+                } else {
+                    "Подписано. Регистрация в очереди"
+                },
+                id.to_string(),
+                json!({"operationId":op}),
+            ))
+        }
+        ["requests"] => {
+            u.allow(&["employee", "warehouse", "accountant", "receiver", "manager"])?;
+            let end = until(v)?;
+            require((end - Utc::now().date_naive()).num_days() <= 90, invalid())?;
+            let resource = field(v, "resource")?;
+            require(["journal", "contract"].contains(&resource), invalid())?;
+            if resource == "contract" {
+                require(
+                    scalar::<_, bool>(
+                        "SELECT EXISTS(SELECT FROM elma_document WHERE org=$1 AND kind='contract')",
+                    )
+                    .bind(org)
+                    .fetch_one(&mut *db)
+                    .await?,
+                    denied(),
+                )?;
+            }
+            let reason = field(v, "reason")?;
+            if let Some(id)=scalar::<_,String>("select id from request where person=$1 and resource=$2 and status in('granted','manager','director','security') and until_date>=current_date").bind(&u.person).bind(resource).fetch_optional(&mut *db).await?{return done("Заявка уже существует",&id)}
+            let managed = scalar::<_, bool>(
+                "SELECT EXISTS(SELECT FROM employee_supervisor WHERE org=$1 AND person=$2)",
+            )
+            .bind(org)
+            .bind(&u.person)
+            .fetch_one(&mut *db)
+            .await?;
+            let (stage, message) = if managed {
+                ("manager", "Заявка передана руководителю")
+            } else {
+                ("director", "Заявка передана директору")
+            };
+            let id: String = scalar(
+                "INSERT INTO request(org,person,resource,reason,until_date,status)
+                VALUES ($1,$2,$3,$4,$5,$6) RETURNING id",
+            )
+            .bind(org)
+            .bind(&u.person)
+            .bind(resource)
+            .bind(reason)
+            .bind(end)
+            .bind(stage)
+            .fetch_one(db)
+            .await?;
+            done(message, &id)
+        }
+        ["requests", id, "decisions"] => {
+            let r=q("select * from request where org=$1 and id=$2 and until_date>=current_date for update").bind(org).bind(id).fetch_one(&mut *db).await?;
+            let holder: &str = r.get("person");
+            employee(db, u, holder).await?;
+            let st: &str = r.get("status");
+            require(
+                matches!(st, "manager" | "director" | "security"),
+                Error(409, "Решение принято"),
+            )?;
+            require(
+                st == u.role
+                    && holder != u.person
+                    && r.get::<Option<&str>, _>("director") != Some(actor)
+                    && r.get::<Option<&str>, _>("manager") != Some(actor),
+                denied(),
+            )?;
+            let supervisor = scalar::<_, String>(
+                "SELECT supervisor_login FROM employee_supervisor WHERE org=$1 AND person=$2",
+            )
+            .bind(org)
+            .bind(holder)
+            .fetch_optional(&mut *db)
+            .await?;
+            if st == "manager" {
+                require(supervisor.as_ref() == Some(actor), denied())?;
+            } else {
+                require(
+                    supervisor.is_none()
+                        || supervisor.as_deref() == r.get::<Option<&str>, _>("manager"),
+                    Error(409, "Нужно согласование действующего руководителя"),
+                )?;
+            }
+            let approved = v["approve"].as_bool().ok_or_else(invalid)?;
+            let comment = if !approved {
+                Some(field(v, "comment")?)
+            } else {
+                None
+            };
+            let next = if !approved {
+                "rejected"
+            } else if st == "manager" {
+                "director"
+            } else if st == "director" {
+                "security"
+            } else {
+                "granted"
+            };
+            q("update request set status=$2,comment=$3,manager=case when status='manager' then $4 else manager end,director=case when status='director' then $4 else director end,security=case when status='security' then $4 else security end where id=$1").bind(id).bind(next).bind(comment).bind(actor).execute(db).await?;
+            done(
+                if !approved {
+                    "Заявка отклонена"
+                } else if next == "director" {
+                    "Передано директору"
+                } else if next == "security" {
+                    "Передано в ИБ"
+                } else {
+                    "Доступ выдан"
+                },
+                id,
+            )
+        }
+        ["grants", id, "close"] => {
+            q("update request set status='closed' where org=$1 and id=$2 and (person=$3 or $4) and status='granted' returning id").bind(org).bind(id).bind(&u.person).bind(u.role=="security").fetch_one(db).await?;
+            done("Доступ закрыт", id)
+        }
+        ["devices", profile, "revoke"] => {
+            u.allow(&["security", "sysadmin"])?;
+            if u.role == "sysadmin" {
+                require(scalar::<_,bool>(
+                    "SELECT EXISTS(SELECT FROM device d JOIN employee e USING(login)
+                       WHERE e.org=$1 AND d.profile=$2 AND d.login<>$3 AND NOT d.reserve
+                       AND NOT EXISTS(SELECT FROM employed other WHERE other.login=d.login AND other.org<>e.org))"
+                ).bind(org).bind(profile).bind(actor).fetch_one(&mut *db).await?,denied())?;
+            }
+            q("update device d set revoked=now(),checked=null from employee e where d.login=e.login and e.org=$1 and profile=$2 and d.login<>$3 and revoked is null returning profile").bind(org).bind(profile).bind(actor).fetch_one(&mut *db).await?;
+            q("delete from session where profile=$1")
+                .bind(profile)
+                .execute(&mut *db)
+                .await?;
+            q("delete from challenge where profile=$1")
+                .bind(profile)
+                .execute(db)
+                .await?;
+            done("Отзыв ключа отправлен на шлюз", profile)
+        }
+        ["seals", id, action @ ("receive" | "assign" | "lost")] => {
+            u.allow(&["hr"])?;
+            let holder: Option<String> =
+                scalar("select person from seal where org=$1 and id=$2 for update")
+                    .bind(org)
+                    .bind(id)
+                    .fetch_one(&mut *db)
+                    .await?;
+            let (kind, person, next) = match *action {
+                "assign" => {
+                    require(holder.is_none(), Error(409, "Сначала примите печать"))?;
+                    let p = field(v, "person")?;
+                    employee(db, u, p).await?;
+                    ("Выдача", p, Some(p))
+                }
+                "receive" => ("Возврат", holder.as_deref().ok_or_else(invalid)?, None),
+                _ => (
+                    "Утрата",
+                    holder.as_deref().ok_or_else(invalid)?,
+                    holder.as_deref(),
+                ),
+            };
+            q("update seal set person=$2,lost=$3 where id=$1")
+                .bind(id)
+                .bind(next)
+                .bind(*action == "lost")
+                .execute(&mut *db)
+                .await?;
+            let act: String = scalar(
+                "insert into act(org,seal,person,kind,actor) values($1,$2,$3,$4,$5) returning id",
+            )
+            .bind(org)
+            .bind(id)
+            .bind(person)
+            .bind(kind)
+            .bind(actor)
+            .fetch_one(&mut *db)
+            .await?;
+            if next.is_none() {
+                q("update task set closed=now() where object=$1 and kind='receive' and closed is null").bind(id).execute(db).await?;
+            }
+            Ok((kind, id.to_string(), json!({"act":act})))
+        }
+        _ => office(db, u, path, v).await,
+    }
+}
+// The organization row is locked by handle() for this whole command. Recheck
+// the simulator and matching in-flight operations even for an old browser tab.
+async fn require_fns(db: &mut PgConnection, u: &User, person: &str, scope: &str) -> Result<()> {
+    let allowed = scalar::<_, bool>(
+        "SELECT g.fns_mode='online' AND NOT EXISTS(
+           SELECT FROM power p WHERE p.org=g.id AND p.person=$2 AND p.scope=$3
+           AND (p.status IN ('registering','revoking') OR (p.status='active' AND p.receipt IS NULL)
+             OR EXISTS(SELECT FROM operation o WHERE o.object=p.id AND o.done IS NULL)))
+         FROM org g WHERE g.id=$1",
+    )
+    .bind(&u.org)
+    .bind(person)
+    .bind(scope)
+    .fetch_optional(db)
+    .await?;
+    require(
+        allowed == Some(true),
+        Error(503, "Нет подтверждения ФНС. Подписание временно недоступно"),
+    )
+}
+
+async fn require_online(db: &mut PgConnection, u: &User) -> Result<()> {
+    require(
+        scalar("SELECT online FROM org WHERE id=$1")
+            .bind(&u.org)
+            .fetch_one(db)
+            .await?,
+        Error(503, "Офис недоступен"),
+    )
+}
+async fn office(db: &mut PgConnection, u: &User, path: &[&str], v: &V) -> Result<Outcome> {
+    match path {
+        ["resources", "approval", "approve"] => {
+            let already: bool = scalar(
+                "SELECT approved_at IS NOT NULL FROM elma_rights
+                 WHERE org=$1 AND person=$2 AND kind='approval'",
+            )
+            .bind(&u.org)
+            .bind(&u.person)
+            .fetch_optional(&mut *db)
+            .await?
+            .ok_or_else(denied)?;
+            require(!already, Error(409, "Документ уже согласован"))?;
+            require_online(db, u).await?;
+            q("UPDATE elma_document SET approved_at=now()
+               WHERE org=$1 AND kind='approval' AND reviewer=$2 AND author<>$2
+               AND approved_at IS NULL RETURNING kind")
+            .bind(&u.org)
+            .bind(&u.person)
+            .fetch_one(db)
+            .await?;
+            done("Заявка на закупку согласована", "№ 81")
+        }
+        ["resources", "contract", "sign"] => {
+            require_fns(db, u, &u.person, "Договоры поставки").await?;
+            require_online(db, u).await?;
+            let power: String = scalar(
+                "SELECT signing_power FROM elma_rights
+                 WHERE org=$1 AND person=$2 AND kind='contract' AND signing_power IS NOT NULL",
+            )
+            .bind(&u.org)
+            .bind(&u.person)
+            .fetch_optional(&mut *db)
+            .await?
+            .ok_or(Error(403, "Нужны действующие ЭП, МЧД и право подписи"))?;
+            q("update shipment set signer=$1,power=$2,stage=1 where stage=0 returning id")
+                .bind(&u.person)
+                .bind(power)
+                .fetch_optional(db)
+                .await?
+                .ok_or(Error(409, "Договор уже подписан"))?;
+            done("Договор подписан", "№ 18")
+        }
+        ["shipment", action] => {
+            let stage: i32 = scalar("select stage from shipment for update")
+                .fetch_one(&mut *db)
+                .await?;
+            let next = match (*action, stage, u.role.as_str()) {
+                ("ship", 1, "warehouse") => {
+                    q("update shipment set stock=stock-32 where stock>=32 returning id")
+                        .fetch_one(&mut *db)
+                        .await?;
+                    2
+                }
+                ("accept", 2, "receiver") => {
+                    let n = v["quantity"].as_i64().ok_or_else(invalid)?;
+                    require((0..=32).contains(&n), invalid())?;
+                    q("update shipment set received=$1,act=$2")
+                        .bind(n as i32)
+                        .bind(field(v, "act")?)
+                        .execute(&mut *db)
+                        .await?;
+                    if n == 32 { 4 } else { 3 }
+                }
+                ("adjust", 3, "warehouse") => {
+                    q("update shipment set act=act||' / '||$1")
+                        .bind(field(v, "act")?)
+                        .execute(&mut *db)
+                        .await?;
+                    4
+                }
+                ("check", 4, "accountant") => {
+                    q("update shipment set checked_by=$1")
+                        .bind(&u.person)
+                        .execute(&mut *db)
+                        .await?;
+                    5
+                }
+                ("finish", 5, "director")
+                    if scalar::<_, bool>("SELECT can_finish_shipment FROM org WHERE id=$1")
+                        .bind(&u.org)
+                        .fetch_one(&mut *db)
+                        .await? =>
+                {
+                    6
+                }
+                _ => return Err(denied()),
+            };
+            q("update shipment set stage=$1")
+                .bind(next)
+                .execute(db)
+                .await?;
+            done(
+                [
+                    "",
+                    "Подписание",
+                    "Отгрузка",
+                    "Расхождение",
+                    "Приёмка согласована",
+                    "Сверка",
+                    "Поставка закрыта",
+                ][next as usize],
+                "ПОСТ-001",
+            )
+        }
+        ["network", "toggle"] => {
+            u.allow(&["security"])?;
+            q("update org set online=not online where id=$1")
+                .bind(&u.org)
+                .execute(db)
+                .await?;
+            done("Статус учебного узла изменён", &u.org)
+        }
+        ["tickets"] => {
+            let id: String = scalar(
+                "insert into ticket(org,person,subject,kind) values($1,$2,$3,$4) returning id",
+            )
+            .bind(&u.org)
+            .bind(&u.person)
+            .bind(field(v, "subject")?)
+            .bind(field(v, "kind")?)
+            .fetch_one(db)
+            .await?;
+            done("Обращение принято", &id)
+        }
+        ["tickets", id, "resolve"] => {
+            u.allow(&["it"])?;
+            q("update ticket set result=$3,assignee=$4 where org=$1 and id=$2 and result is null and person<>$5 returning id").bind(&u.org).bind(id).bind(field(v,"result")?).bind(&u.login).bind(&u.person).fetch_one(db).await?;
+            done("Обращение закрыто", id)
+        }
+        ["equipment"] => {
+            u.allow(&["it"])?;
+            let person = field(v, "person")?;
+            employee(db, u, person).await?;
+            let id = field(v, "serial")?;
+            q("insert into equipment(org,id,person,label) values($1,$2,$3,$4) on conflict(id) do update set person=excluded.person where equipment.org=$1 and equipment.person is null returning id").bind(&u.org).bind(id).bind(person).bind(field(v,"label")?).fetch_one(db).await?;
+            done("Техника выдана", id)
+        }
+        ["equipment", id, "return"] => {
+            u.allow(&["it"])?;
+            q("update equipment set person=null where org=$1 and id=$2 and person is not null returning id").bind(&u.org).bind(id).fetch_one(&mut *db).await?;
+            q("update task set closed=now() where org=$1 and kind='return' and object=$2")
+                .bind(&u.org)
+                .bind(id)
+                .execute(db)
+                .await?;
+            done("Техника возвращена", id)
+        }
+        _ => Err(missing()),
+    }
+}
+
+async fn remember_return(db: &mut PgConnection, u: &User, id: &str, comment: &str) -> Result<()> {
+    q(
+        "INSERT INTO mandate_return(mandate,revision,org,reviewer,comment,previous_version)
+       SELECT id,revision,org,$3,$4,to_jsonb(m) FROM mandate_request m WHERE id=$1 AND org=$2",
+    )
+    .bind(id)
+    .bind(&u.org)
+    .bind(&u.login)
+    .bind(comment)
+    .execute(db)
+    .await?;
+    Ok(())
+}
+
+// A completed dismissal stays in the ledger. Corrections can restore an
+// appointment, never a previously granted authorization or used VPN key.
+async fn correct_case(
+    db: &mut PgConnection,
+    u: &User,
+    case_id: &str,
+    action: &str,
+    v: &V,
+) -> Result<Outcome> {
+    u.allow(if action == "correct" {
+        &["hr"]
+    } else {
+        &["security"]
+    })?;
+    let row = q(
+        "SELECT e.id,e.login,e.number FROM dismissal c JOIN employee e
+               ON c.org=e.org AND c.person=e.id AND c.order_no=e.order_no
+               WHERE c.id=$1 AND c.org=$2 AND c.cancelled IS NULL AND c.corrected IS NULL
+               AND e.fired<=now() AND NOT e.active FOR UPDATE OF e,c",
+    )
+    .bind(case_id)
+    .bind(&u.org)
+    .fetch_optional(&mut *db)
+    .await?
+    .ok_or(Error(
+        409,
+        "Нужен действующий приказ об уже проведённом увольнении",
+    ))?;
+    let person: &str = row.get("id");
+    let login: Option<String> = row.get("login");
+    require(login.as_deref() != Some(u.login.as_str()), denied())?;
+    if action == "correct" {
+        confirm_number(v, row.get("number"))?;
+        let number = field(v, "correctionNo")?;
+        let reason = field(v, "reasonCode")?;
+        q("INSERT INTO correction(org,case_id,number,reason,submitted_by) VALUES($1,$2,$3,$4,$5)")
+            .bind(&u.org)
+            .bind(case_id)
+            .bind(number)
+            .bind(reason)
+            .bind(&u.login)
+            .execute(db)
+            .await?;
+        return done("Исправление отправлено на проверку ИБ", case_id);
+    }
+    let correction = q("SELECT id,submitted_by,number FROM correction
+                      WHERE org=$1 AND case_id=$2 AND status='pending' FOR UPDATE")
+    .bind(&u.org)
+    .bind(case_id)
+    .fetch_optional(&mut *db)
+    .await?
+    .ok_or(Error(409, "Нет исправления на проверке"))?;
+    require(
+        correction.get::<&str, _>("submitted_by") != u.login,
+        denied(),
+    )?;
+    if v.get("correctionNo").is_some() {
+        require(
+            field(v, "correctionNo")? == correction.get::<&str, _>("number"),
+            Error(409, "Заявка на исправление изменилась"),
+        )?;
+    }
+    let approve = v["approve"].as_bool().ok_or_else(invalid)?;
+    let comment = if approve && v["comment"].as_str().is_none_or(|s| s.trim().is_empty()) {
+        None
+    } else {
+        Some(field(v, "comment")?)
+    };
+    let mut profile: Option<String> = None;
+    if approve {
+        let pending: bool = scalar(
+            "SELECT EXISTS(SELECT FROM task WHERE case_id=$1 AND closed IS NULL)
+                 OR EXISTS(SELECT FROM power WHERE person=$2
+                      AND (status IN ('registering','revoking')
+                      OR (status='active' AND until_date>=current_date)))",
+        )
+        .bind(case_id)
+        .bind(person)
+        .fetch_one(&mut *db)
+        .await?;
+        require(
+            !pending,
+            Error(
+                409,
+                "Дождитесь квитанции об отзыве МЧД и закройте задачи по возврату имущества",
+            ),
+        )?;
+        if let Some(ref login) = login {
+            q("SELECT login FROM account WHERE login=$1 FOR NO KEY UPDATE")
+                .bind(login)
+                .fetch_one(&mut *db)
+                .await?;
+        }
+        q("UPDATE dismissal SET corrected=now() WHERE id=$1")
+            .bind(case_id)
+            .execute(&mut *db)
+            .await?;
+        q(
+            "UPDATE elma_document SET reviewer_revoked_at=coalesce(reviewer_revoked_at,now())
+           WHERE org=$1 AND reviewer=$2",
+        )
+        .bind(&u.org)
+        .bind(person)
+        .execute(&mut *db)
+        .await?;
+        q(
+            "UPDATE employee SET active=true,status='active',leave_reason=NULL,leave_until=NULL,order_no=NULL,fired=NULL,can_sign=false,
+           role='employee',version=version+1 WHERE id=$1",
+        )
+        .bind(person)
+        .execute(&mut *db)
+        .await?;
+        q("UPDATE request SET status='closed' WHERE person=$1 AND status IN ('granted','manager','director','security')")
+            .bind(person).execute(&mut *db).await?;
+        if let Some(ref login) = login {
+            q("DELETE FROM challenge WHERE profile IN (SELECT profile FROM device WHERE login=$1)")
+                .bind(login)
+                .execute(&mut *db)
+                .await?;
+            q("DELETE FROM session WHERE profile IN (SELECT profile FROM device WHERE login=$1)")
+                .bind(login)
+                .execute(&mut *db)
+                .await?;
+            profile = scalar(
+                "UPDATE device SET reserve=false,revoked=NULL,confirmed=false,checked=NULL
+                 WHERE login=$1 AND profile=$1||'-replacement' AND reserve AND revoked IS NOT NULL
+                 AND NOT EXISTS(SELECT FROM device WHERE login=$1 AND revoked IS NULL)
+                 RETURNING profile",
+            )
+            .bind(login)
+            .fetch_optional(&mut *db)
+            .await?;
+            if let Some(ref issued) = profile {
+                audit(db, &u.org, &u.login, "Выдан новый профиль VPN", issued).await?;
+            }
+        }
+    }
+    let status = if approve { "approved" } else { "rejected" };
+    q("UPDATE correction SET status=$2,reviewer=$3,reviewed=now(),comment=$4,replacement_profile=$5
+       WHERE id=$1")
+        .bind(correction.get::<i64,_>("id")).bind(status).bind(&u.login).bind(comment).bind(&profile)
+        .execute(db).await?;
+    let message = if approve {
+        "Кадровая запись восстановлена без прежних полномочий"
+    } else {
+        "Исправление отклонено"
+    };
+    Ok((
+        message,
+        case_id.to_string(),
+        json!({"correctionStatus":status,"replacementProfile":profile}),
+    ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn denial_log_never_copies_user_input() {
+        assert_eq!(
+            command_name(&["powers", "private-id", "sign"]),
+            "Подписание МЧД"
+        );
+        assert_eq!(
+            command_name(&["shipment", "private-text"]),
+            "Обработка поставки"
+        );
+        assert_eq!(command_name(&["private-route"]), "Команда портала");
+    }
+    #[test]
+    fn dismissal_requires_the_exact_employee_number() {
+        let expected = "ДЕМО-0148";
+        assert!(confirm_number(&json!({"confirmNumber":" ДЕМО-0148 "}), expected).is_ok());
+        for v in [
+            json!({}),
+            json!({"confirmNumber":148}),
+            json!({"confirmNumber":"ДЕМО-148"}),
+            json!({"confirmNumber":"ДЕМО-0149"}),
+            json!({"confirmNumber":"Анна Ветрова"}),
+        ] {
+            assert!(matches!(confirm_number(&v, expected), Err(Error(422, _))));
+        }
+    }
+    #[test]
+    fn revision_is_positive_and_cannot_wrap_to_a_valid_value() {
+        assert!(matches!(revision(&json!({"revision":1})), Ok(1)));
+        for n in [0_i64, -1, 4_294_967_297] {
+            assert!(revision(&json!({"revision":n})).is_err());
+        }
+    }
+}

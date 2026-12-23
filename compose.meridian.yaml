@@ -1,0 +1,40 @@
+name: sever-meridian
+services:
+  meridian-init:
+    image: postgres:18-alpine
+    depends_on:
+      audit-init: {condition: service_completed_successfully}
+    networks: [data]
+    environment:
+      PGHOST: db
+      PGUSER: postgres
+      PGDATABASE: ${SEVER_DB:-portal}
+      PGPASSWORD: ${ROOT_PASS:?}
+    working_dir: /meridian
+    volumes:
+      - ../output/meridian:/meridian:ro
+    entrypoint: ["sh", "-c"]
+    command:
+      - |
+        set -eu
+        exists=$$(psql -X -tAc "SELECT to_regclass('meridian_source.companies') IS NOT NULL")
+        if [ "$$exists" = "t" ]; then
+          echo "meridian_source already loaded, skipping import"
+        else
+          psql -X -v ON_ERROR_STOP=1 -f import.sql
+        fi
+        psql -X -v ON_ERROR_STOP=1 -c "REVOKE ALL ON SCHEMA meridian_source FROM PUBLIC; GRANT USAGE ON SCHEMA meridian_source TO portal; GRANT SELECT ON ALL TABLES IN SCHEMA meridian_source TO portal;"
+  migrate:
+    environment:
+      SEVER_DATASET: meridian
+    depends_on:
+      meridian-init: {condition: service_completed_successfully}
+  api:
+    environment:
+      VPN_ENDPOINT: "${VPN_ENDPOINT:-203.0.113.10:51828}"
+      VPN_SERVER_PUBKEY: "${VPN_SERVER_PUBKEY:-}"
+    volumes:
+      - ./.local/server/public:/keys/public:ro
+      - ./.local/tls/ca.crt:/tls/ca.crt:ro
+  vpn:
+    ports: !override ["${VPN_BIND:-127.0.0.1}:${VPN_PORT:-51829}:51828/udp"]

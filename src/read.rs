@@ -1,0 +1,1015 @@
+use super::*;
+pub async fn network(State(pool): State<PgPool>, h: HeaderMap) -> Result<Json<V>> {
+    let mut db = pool.acquire().await?;
+    let (login, _) = auth::session(&mut db, &h, false).await?;
+    let rows=scalar::<_,V>("select to_jsonb(o) from org o join employed e on e.org=o.id where e.login=$1 and e.role='security'").bind(login).fetch_all(&mut *db).await?;
+    require(!rows.is_empty(), denied())?;
+    Ok(Json(json!(rows)))
+}
+async fn many(db: &mut PgConnection, u: &User, sql: &str) -> Result<Vec<V>> {
+    Ok(scalar::<_, V>(sql)
+        .bind(&u.org)
+        .bind(&u.person)
+        .bind(u.staff())
+        .fetch_all(db)
+        .await?)
+}
+async fn legal_client_view(db: &mut PgConnection, u: &User) -> Result<V> {
+    let mandates = scalar::<_, V>(
+        "SELECT to_jsonb(m)-'operator' || jsonb_build_object(
+            'status',coalesce(p.status,m.stage),
+            'note',coalesce(m.comment,p.receipt)
+         )
+         FROM mandate_request m LEFT JOIN power p ON m.power=p.id
+         WHERE m.org=$1 ORDER BY m.created DESC",
+    )
+    .bind(&u.org)
+    .fetch_all(&mut *db)
+    .await?;
+    let powers = scalar::<_, V>(
+        "SELECT to_jsonb(p)-'xml'-'signature' || jsonb_build_object(
+            'syncStatus',o.sync_status,'attempts',coalesce(o.tries,0),
+            'nextAttempt',CASE WHEN o.done IS NULL THEN o.due END,'operationId',o.id
+         )
+         FROM power p
+         JOIN mandate_request m ON m.org=p.org AND m.power=p.id
+         LEFT JOIN LATERAL (
+            SELECT * FROM operation WHERE org=p.org AND object=p.id AND kind IN ('sign','revoke')
+            ORDER BY created DESC,done DESC NULLS FIRST LIMIT 1
+         ) o ON true
+         WHERE p.org=$1 ORDER BY p.created DESC,p.id",
+    )
+    .bind(&u.org)
+    .fetch_all(&mut *db)
+    .await?;
+    // Expose only minimal identification for holders of mandate requests in this client.
+    let holders = scalar::<_, V>(
+        "SELECT jsonb_build_object(
+            'id',e.id,'name',e.name,'job',e.job,'dept',e.dept,'number',e.number,
+            'city',e.city,'active',e.active AND (e.fired IS NULL OR e.fired>now()),
+            'cert',NULL,'fired',NULL,'canSign',false,'readyToSign',false,'canApprove',false,
+            'role','employee','version',e.version,'inn',NULL,'snils',NULL,
+            'requisitesStatus','hidden_legal'
+         )
+         FROM employee e
+         WHERE e.org=$1 AND EXISTS(
+            SELECT FROM mandate_request m WHERE m.org=e.org AND m.person=e.id
+         )
+         ORDER BY e.name,e.id",
+    )
+    .bind(&u.org)
+    .fetch_all(&mut *db)
+    .await?;
+    let fns_mode: String = scalar("SELECT fns_mode FROM org WHERE id=$1")
+        .bind(&u.org)
+        .fetch_one(&mut *db)
+        .await?;
+    let basis: Option<String> = scalar(
+        "SELECT basis FROM legal_client_link
+         WHERE org=$1 AND legal_org=$2 AND legal_department=$3 AND enabled",
+    )
+    .bind(&u.org)
+    .bind(&u.home_org)
+    .bind(u.legal_dept.as_deref().unwrap_or_default())
+    .fetch_optional(&mut *db)
+    .await?;
+    let legal_self = json!({
+        "id": u.person,
+        "name": scalar::<_, String>("SELECT name FROM employed WHERE org=$1 AND id=$2")
+            .bind(&u.home_org).bind(&u.person).fetch_optional(&mut *db).await?
+            .unwrap_or_else(|| u.person.clone()),
+        "job": "Юрист по договору сопровождения",
+        "dept": u.legal_dept.clone().unwrap_or_default(),
+        "number": u.person,
+        "city": null,
+        "cert": null,
+        "fired": null,
+        "active": true,
+        "canSign": false,
+        "readyToSign": false,
+        "canApprove": false,
+        "role": "legal",
+        "version": 1,
+        "inn": null,
+        "snils": null,
+        "requisitesStatus": "hidden_legal"
+    });
+    let mut emps = holders.clone();
+    emps.push(legal_self);
+    Ok(json!({
+        "isLegalClientView": true,
+        "legalClient": {
+            "homeOrg": u.home_org,
+            "dept": u.legal_dept,
+            "basis": basis
+        },
+        "admin": {"units": [], "managers": [], "team": [], "accounts": []},
+        "workspace": {"dept": "", "mail": [], "files": [], "used": 0, "meetings": [], "chat": []},
+        "fnsMode": fns_mode,
+        "approvalDone": false,
+        "hasContract": false,
+        "canFinishShipment": false,
+        "isLargeOrg": false,
+        "employeeTotal": 0,
+        "facets": {"depts": [], "cities": []},
+        "mandates": mandates,
+        "employees": emps,
+        "powers": powers,
+        "seals": [],
+        "acts": [],
+        "requests": [],
+        "tasks": [],
+        "cases": [],
+        "devices": [],
+        "tickets": [],
+        "equipment": [],
+        "people": holders,
+        "shipment": {"stage": 0, "stock": 0, "received": null, "act": null},
+        "offices": [],
+        "self": u.person
+    }))
+}
+
+async fn employee_row_json(db: &mut PgConnection, u: &User, id: &str) -> Result<V> {
+    let row = scalar::<_, V>(
+        "SELECT jsonb_build_object(
+            'id',e.id,'name',e.name,'job',e.job,'dept',e.dept,'number',e.number,
+            'city',e.city,'managerId',e.manager_id,
+            'managerName',m.name,'managerNumber',m.number,'managerJob',m.job,
+            'requisitesStatus',e.requisites_status,'sourcePage',e.source_page,
+            'cert',e.cert,'fired',e.fired,'active',e.active AND (e.fired IS NULL OR e.fired>now()),
+            'status',CASE WHEN NOT (e.active AND (e.fired IS NULL OR e.fired>now())) THEN 'fired' ELSE e.status END,
+            'leaveReason',e.leave_reason,'leaveUntil',e.leave_until,
+            'canSign',c.person IS NOT NULL,'readyToSign',c.signing_power IS NOT NULL,
+            'canApprove',a.person IS NOT NULL,'role',e.role,'version',e.version,
+            'inn',CASE WHEN $4 OR e.id=$2 THEN e.inn END,
+            'snils',CASE WHEN $4 OR e.id=$2 THEN e.snils END)
+         FROM employee e
+         LEFT JOIN employee m ON m.org=e.org AND m.id=e.manager_id
+         LEFT JOIN elma_rights c ON c.org=e.org AND c.person=e.id AND c.kind='contract'
+         LEFT JOIN elma_rights a ON a.org=e.org AND a.person=e.id AND a.kind='approval'
+         WHERE e.org=$1 AND e.id=$3",
+    )
+    .bind(&u.org)
+    .bind(&u.person)
+    .bind(id)
+    .bind(matches!(u.role.as_str(), "hr" | "security"))
+    .fetch_optional(db)
+    .await?
+    .ok_or_else(missing)?;
+    Ok(row)
+}
+
+async fn employees_paged(
+    db: &mut PgConnection,
+    u: &User,
+    params: &HashMap<String, String>,
+) -> Result<V> {
+    let page = params
+        .get("page")
+        .and_then(|s| s.parse::<i64>().ok())
+        .filter(|n| *n >= 1)
+        .unwrap_or(1);
+    let page_size = params
+        .get("pageSize")
+        .and_then(|s| s.parse::<i64>().ok())
+        .map(|n| n.clamp(1, 100))
+        .unwrap_or(25);
+    let offset = (page - 1) * page_size;
+    let dept = params
+        .get("dept")
+        .map(String::as_str)
+        .filter(|s| !s.is_empty());
+    let city = params
+        .get("city")
+        .map(String::as_str)
+        .filter(|s| !s.is_empty());
+    let state = params.get("state").map(String::as_str).unwrap_or("all");
+    let state_filter = match state {
+        "active" | "suspended" | "fired" | "all" => state,
+        _ => "all",
+    };
+    let q_raw = params.get("q").map(|s| s.trim()).filter(|s| !s.is_empty());
+    let q_like = q_raw.map(|s| format!("%{s}%"));
+    let can_search_inn = matches!(u.role.as_str(), "hr" | "security");
+
+    let sort_expr = match params.get("sort").map(String::as_str).unwrap_or("name") {
+        "number" => "e.number",
+        "city" => "coalesce(e.city,'')",
+        "dept" => "e.dept",
+        "job" => "e.job",
+        "cert" => "e.cert",
+        "state" => "(e.active AND (e.fired IS NULL OR e.fired>now()))",
+        _ => "e.name",
+    };
+    let dir_sql = if params.get("dir").map(String::as_str) == Some("desc") {
+        "DESC NULLS LAST"
+    } else {
+        "ASC NULLS LAST"
+    };
+
+    let total: i64 = scalar(
+        "SELECT count(*) FROM employee e
+         WHERE e.org=$1 AND ($2 OR e.id=$3)
+           AND ($4::text IS NULL OR e.dept=$4)
+           AND ($5::text IS NULL OR e.city=$5)
+           AND ($6='all'
+                OR ($6='active' AND e.active AND e.status='active' AND (e.fired IS NULL OR e.fired>now()))
+                OR ($6='suspended' AND e.active AND e.status='suspended' AND (e.fired IS NULL OR e.fired>now()))
+                OR ($6='fired' AND NOT (e.active AND (e.fired IS NULL OR e.fired>now()))))
+           AND ($7::text IS NULL
+                OR e.name ILIKE $7 OR e.job ILIKE $7 OR e.number ILIKE $7
+                OR ($8 AND e.inn=$9))",
+    )
+    .bind(&u.org)
+    .bind(u.staff())
+    .bind(&u.person)
+    .bind(dept)
+    .bind(city)
+    .bind(state_filter)
+    .bind(&q_like)
+    .bind(can_search_inn)
+    .bind(q_raw)
+    .fetch_one(&mut *db)
+    .await?;
+
+    let list_sql = format!(
+        "SELECT jsonb_build_object(
+            'id',e.id,'name',e.name,'job',e.job,'dept',e.dept,'number',e.number,
+            'city',e.city,'managerId',e.manager_id,
+            'requisitesStatus',e.requisites_status,
+            'cert',e.cert,'fired',e.fired,'active',e.active AND (e.fired IS NULL OR e.fired>now()),
+            'status',CASE WHEN NOT (e.active AND (e.fired IS NULL OR e.fired>now())) THEN 'fired' ELSE e.status END,
+            'leaveReason',e.leave_reason,'leaveUntil',e.leave_until,
+            'canSign',c.person IS NOT NULL,'readyToSign',c.signing_power IS NOT NULL,
+            'canApprove',a.person IS NOT NULL,'role',e.role,'version',e.version,
+            'inn',CASE WHEN $8 OR e.id=$3 THEN e.inn END,
+            'snils',CASE WHEN $8 OR e.id=$3 THEN e.snils END,
+            'powerStatus',(SELECT p.status FROM power p WHERE p.org=e.org AND p.person=e.id
+                ORDER BY (p.status IN ('revoked','cancelled')), p.created DESC, p.id LIMIT 1),
+            'powerUntil',(SELECT p.until_date FROM power p WHERE p.org=e.org AND p.person=e.id
+                ORDER BY (p.status IN ('revoked','cancelled')), p.created DESC, p.id LIMIT 1),
+            'sealIds',coalesce((SELECT jsonb_agg(s.id ORDER BY s.id) FROM seal s WHERE s.org=e.org AND s.person=e.id),'[]'::jsonb))
+         FROM employee e
+         LEFT JOIN elma_rights c ON c.org=e.org AND c.person=e.id AND c.kind='contract'
+         LEFT JOIN elma_rights a ON a.org=e.org AND a.person=e.id AND a.kind='approval'
+         WHERE e.org=$1 AND ($2 OR e.id=$3)
+           AND ($4::text IS NULL OR e.dept=$4)
+           AND ($5::text IS NULL OR e.city=$5)
+           AND ($6='all'
+                OR ($6='active' AND e.active AND e.status='active' AND (e.fired IS NULL OR e.fired>now()))
+                OR ($6='suspended' AND e.active AND e.status='suspended' AND (e.fired IS NULL OR e.fired>now()))
+                OR ($6='fired' AND NOT (e.active AND (e.fired IS NULL OR e.fired>now()))))
+           AND ($7::text IS NULL
+                OR e.name ILIKE $7 OR e.job ILIKE $7 OR e.number ILIKE $7
+                OR ($8 AND e.inn=$9))
+         ORDER BY {sort_expr} {dir_sql}, e.id ASC
+         LIMIT $10 OFFSET $11"
+    );
+    let items = scalar::<_, V>(&list_sql)
+        .bind(&u.org)
+        .bind(u.staff())
+        .bind(&u.person)
+        .bind(dept)
+        .bind(city)
+        .bind(state_filter)
+        .bind(&q_like)
+        .bind(can_search_inn)
+        .bind(q_raw)
+        .bind(page_size)
+        .bind(offset)
+        .fetch_all(db)
+        .await?;
+
+    Ok(json!({
+        "items": items,
+        "total": total,
+        "page": page,
+        "pageSize": page_size
+    }))
+}
+
+async fn people_search(
+    db: &mut PgConnection,
+    u: &User,
+    params: &HashMap<String, String>,
+) -> Result<V> {
+    let limit = params
+        .get("limit")
+        .and_then(|s| s.parse::<i64>().ok())
+        .map(|n| n.clamp(1, 100))
+        .unwrap_or(30);
+    let offset = params
+        .get("offset")
+        .and_then(|s| s.parse::<i64>().ok())
+        .filter(|n| *n >= 0)
+        .unwrap_or(0);
+    let dept = params
+        .get("dept")
+        .map(String::as_str)
+        .filter(|s| !s.is_empty());
+    let q_like = params
+        .get("q")
+        .map(|s| s.trim())
+        .filter(|s| !s.is_empty())
+        .map(|s| format!("%{s}%"));
+    let total: i64 = scalar(
+        "SELECT count(*) FROM employed
+         WHERE org=$1
+           AND ($2::text IS NULL OR dept=$2)
+           AND ($3::text IS NULL OR name ILIKE $3 OR number ILIKE $3 OR job ILIKE $3)",
+    )
+    .bind(&u.org)
+    .bind(dept)
+    .bind(&q_like)
+    .fetch_one(&mut *db)
+    .await?;
+    let items = scalar::<_, V>(
+        "SELECT jsonb_build_object('id',id,'name',name,'job',job,'dept',dept,'city',city,'number',number)
+         FROM employed
+         WHERE org=$1
+           AND ($2::text IS NULL OR dept=$2)
+           AND ($3::text IS NULL OR name ILIKE $3 OR number ILIKE $3 OR job ILIKE $3)
+         ORDER BY name, id
+         LIMIT $4 OFFSET $5",
+    )
+    .bind(&u.org)
+    .bind(dept)
+    .bind(&q_like)
+    .bind(limit)
+    .bind(offset)
+    .fetch_all(db)
+    .await?;
+    Ok(json!({ "items": items, "total": total, "limit": limit, "offset": offset }))
+}
+
+async fn view(db: &mut PgConnection, u: &User) -> Result<V> {
+    if u.via_legal_link {
+        return legal_client_view(db, u).await;
+    }
+    let employee_total: i64 = scalar("SELECT count(*) FROM employee WHERE org=$1")
+        .bind(&u.org)
+        .fetch_one(&mut *db)
+        .await?;
+    let is_large = employee_total > 100;
+    let org_meta = q("SELECT fns_mode, can_finish_shipment,
+                EXISTS(SELECT FROM elma_document WHERE org=o.id AND kind='contract') AS has_contract
+         FROM org o WHERE o.id=$1")
+    .bind(&u.org)
+    .fetch_one(&mut *db)
+    .await?;
+    let fns_mode: String = org_meta.get("fns_mode");
+    let has_contract: bool = org_meta.get("has_contract");
+    let can_finish_shipment: bool = org_meta.get("can_finish_shipment");
+    let depts: Vec<String> = scalar("SELECT name FROM department WHERE org=$1 ORDER BY name")
+        .bind(&u.org)
+        .fetch_all(&mut *db)
+        .await?;
+    let cities: Vec<String> = scalar(
+        "SELECT DISTINCT city FROM employee WHERE org=$1 AND city IS NOT NULL ORDER BY city",
+    )
+    .bind(&u.org)
+    .fetch_all(&mut *db)
+    .await?;
+
+    let mandates=scalar::<_,V>("select to_jsonb(m)-'operator' || jsonb_build_object('status',coalesce(p.status,m.stage),'note',coalesce(m.comment,p.receipt)) from mandate_request m left join power p on m.power=p.id where m.org=$1 and (m.person=$2 or $3) order by m.created desc").bind(&u.org).bind(&u.person).bind(u.staff()||u.role=="legal").fetch_all(&mut *db).await?;
+    let emp = if is_large {
+        scalar::<_, V>(
+            "SELECT jsonb_build_object(
+                'id',e.id,'name',e.name,'job',e.job,'dept',e.dept,'number',e.number,
+                'city',e.city,'managerId',e.manager_id,
+                'managerName',m.name,'managerNumber',m.number,'managerJob',m.job,
+                'requisitesStatus',e.requisites_status,
+                'cert',e.cert,'fired',e.fired,'active',e.active AND (e.fired IS NULL OR e.fired>now()),
+                'status',CASE WHEN NOT (e.active AND (e.fired IS NULL OR e.fired>now())) THEN 'fired' ELSE e.status END,
+                'leaveReason',e.leave_reason,'leaveUntil',e.leave_until,
+                'canSign',c.person IS NOT NULL,'readyToSign',c.signing_power IS NOT NULL,
+                'canApprove',a.person IS NOT NULL,'role',e.role,'version',e.version,
+                'inn',CASE WHEN $4 OR e.id=$2 THEN e.inn END,
+                'snils',CASE WHEN $4 OR e.id=$2 THEN e.snils END)
+             FROM employee e
+             LEFT JOIN employee m ON m.org=e.org AND m.id=e.manager_id
+             LEFT JOIN elma_rights c ON c.org=e.org AND c.person=e.id AND c.kind='contract'
+             LEFT JOIN elma_rights a ON a.org=e.org AND a.person=e.id AND a.kind='approval'
+             WHERE e.org=$1 AND (
+                e.id=$2
+                OR ($3 AND (
+                    e.id IN (SELECT person FROM mandate_request WHERE org=$1)
+                    OR e.id IN (SELECT person FROM power WHERE org=$1)
+                    OR e.id IN (SELECT person FROM seal WHERE org=$1 AND person IS NOT NULL)
+                    OR e.id IN (SELECT person FROM request WHERE org=$1)
+                    OR e.id IN (SELECT person FROM task WHERE org=$1)
+                    OR e.id IN (SELECT person FROM dismissal WHERE org=$1)
+                    OR e.id IN (SELECT person FROM equipment WHERE org=$1 AND person IS NOT NULL)
+                    OR e.id IN (SELECT person FROM ticket WHERE org=$1)
+                    OR e.id IN (SELECT manager FROM department WHERE org=$1 AND manager IS NOT NULL)
+                ))
+             )
+             ORDER BY e.fired NULLS FIRST,e.name,e.id
+             LIMIT 200",
+        )
+        .bind(&u.org)
+        .bind(&u.person)
+        .bind(u.staff())
+        .bind(matches!(u.role.as_str(), "hr" | "security"))
+        .fetch_all(&mut *db)
+        .await?
+    } else {
+        scalar::<_, V>(
+            "SELECT jsonb_build_object(
+                'id',e.id,'name',e.name,'job',e.job,'dept',e.dept,'number',e.number,
+                'city',e.city,'managerId',e.manager_id,
+                'managerName',m.name,'managerNumber',m.number,'managerJob',m.job,
+                'requisitesStatus',e.requisites_status,
+                'cert',e.cert,'fired',e.fired,'active',e.active AND (e.fired IS NULL OR e.fired>now()),
+                'status',CASE WHEN NOT (e.active AND (e.fired IS NULL OR e.fired>now())) THEN 'fired' ELSE e.status END,
+                'leaveReason',e.leave_reason,'leaveUntil',e.leave_until,
+                'canSign',c.person IS NOT NULL,'readyToSign',c.signing_power IS NOT NULL,
+                'canApprove',a.person IS NOT NULL,'role',e.role,'version',e.version,
+                'inn',CASE WHEN $4 OR e.id=$2 THEN e.inn END,
+                'snils',CASE WHEN $4 OR e.id=$2 THEN e.snils END)
+             FROM employee e
+             LEFT JOIN employee m ON m.org=e.org AND m.id=e.manager_id
+             LEFT JOIN elma_rights c ON c.org=e.org AND c.person=e.id AND c.kind='contract'
+             LEFT JOIN elma_rights a ON a.org=e.org AND a.person=e.id AND a.kind='approval'
+             WHERE e.org=$1 AND ($3 OR e.id=$2) ORDER BY e.fired NULLS FIRST,e.name,e.id",
+        )
+        .bind(&u.org)
+        .bind(&u.person)
+        .bind(u.staff())
+        .bind(matches!(u.role.as_str(), "hr" | "security"))
+        .fetch_all(&mut *db)
+        .await?
+    };
+    let approval_done: bool = scalar(
+        "SELECT EXISTS(SELECT FROM elma_rights WHERE org=$1 AND person=$2
+         AND kind='approval' AND approved_at IS NOT NULL)",
+    )
+    .bind(&u.org)
+    .bind(&u.person)
+    .fetch_one(&mut *db)
+    .await?;
+    let powers = scalar::<_, V>(
+        "SELECT to_jsonb(p)-'xml'-'signature' ||
+           jsonb_build_object('signature', CASE WHEN $4 THEN p.signature END,
+             'syncStatus',o.sync_status, 'attempts',coalesce(o.tries,0),
+             'nextAttempt',CASE WHEN o.done IS NULL THEN o.due END,
+             'waitingSeconds',CASE WHEN o.done IS NULL THEN greatest(0, extract(epoch from now()-o.created))::bigint END,
+             'operationId',o.id)
+         FROM power p LEFT JOIN LATERAL (
+             SELECT * FROM operation WHERE org=p.org AND object=p.id AND kind IN ('sign','revoke')
+             ORDER BY created DESC,done DESC NULLS FIRST LIMIT 1
+         ) o ON true
+         WHERE p.org=$1 AND ($3 OR p.person=$2) ORDER BY p.created DESC,p.id",
+    )
+    .bind(&u.org)
+    .bind(&u.person)
+    .bind(u.staff())
+    .bind(u.role == "security")
+    .fetch_all(&mut *db)
+    .await?;
+    let seals = many(
+        db,
+        u,
+        "select to_jsonb(s) from seal s where org=$1 and ($3 or person=$2) order by id",
+    )
+    .await?;
+    let acts = many(
+        db,
+        u,
+        "select to_jsonb(a) from act a where org=$1 and ($3 or person=$2) order by created desc",
+    )
+    .await?;
+    let requests=many(db,u,"SELECT to_jsonb(r) FROM request r WHERE r.org=$1 AND ($3 OR r.person=$2
+         OR EXISTS(SELECT FROM employee_supervisor s WHERE s.org=r.org AND s.person=r.person AND s.supervisor=$2))
+         ORDER BY r.created DESC").await?;
+    let tasks=many(db,u,"select to_jsonb(t) from task t where org=$1 and ($3 or person=$2) order by closed nulls first").await?;
+    let cases=scalar::<_,V>(
+        "SELECT to_jsonb(c) || jsonb_build_object(
+            'order',c.order_no,'cancelledBy',c.cancelled_by,'cancelReason',c.cancel_reason,
+            'correctedAt',c.corrected,'correctionStatus',r.status,'correctionNo',r.number,
+            'correctionReason',CASE WHEN $3 THEN r.reason END,
+            'correctionComment',CASE WHEN $3 THEN r.comment END,
+            'replacementProfile',CASE WHEN $4 THEN r.replacement_profile END,
+            'pending',c.cancelled IS NULL AND c.corrected IS NULL AND (c.effective>now()
+                 OR EXISTS(SELECT FROM task t WHERE t.case_id=c.id AND t.closed IS NULL)
+                 OR EXISTS(SELECT FROM power p WHERE p.person=c.person AND status IN('registering','revoking'))),
+            'mail',(SELECT result FROM operation WHERE kind='mail' AND case_id=c.id),
+            'counterpartyTotal',(SELECT count(*) FROM counterparty_notice cn WHERE cn.org=c.org AND cn.case_id=c.id),
+            'counterpartySent',(SELECT count(*) FROM counterparty_notice cn WHERE cn.org=c.org AND cn.case_id=c.id AND cn.status IN ('sent','confirmed')),
+            'counterpartyCriticalPending',(SELECT count(*) FROM counterparty_notice cn JOIN counterparty cp ON cp.id=cn.counterparty_id WHERE cn.org=c.org AND cn.case_id=c.id AND cn.status='pending' AND cp.criticality='high'),
+            'counterpartyLastAt',(SELECT max(cn.notified_at) FROM counterparty_notice cn WHERE cn.org=c.org AND cn.case_id=c.id),
+            'rpaTaskId',(SELECT t.id FROM task t WHERE t.org=c.org AND t.case_id=c.id AND t.kind='revoke_automation' LIMIT 1),
+            'rpaDone',(SELECT t.closed IS NOT NULL FROM task t WHERE t.org=c.org AND t.case_id=c.id AND t.kind='revoke_automation' LIMIT 1))
+         FROM dismissal c LEFT JOIN LATERAL (
+            SELECT * FROM correction WHERE case_id=c.id ORDER BY id DESC LIMIT 1
+         ) r ON true WHERE c.org=$1 AND ($3 OR c.person=$2) ORDER BY c.created DESC"
+    ).bind(&u.org).bind(&u.person).bind(matches!(u.role.as_str(),"security"|"hr"|"audit"))
+     .bind(matches!(u.role.as_str(),"security"|"hr")).fetch_all(&mut *db).await?;
+    let devices = if matches!(u.role.as_str(), "security" | "sysadmin") {
+        scalar::<_,V>("select jsonb_build_object('profile',profile,'name',name,'ip',ip,'revoked',revoked,'checked',checked,'connected',confirmed,
+         'manageable',d.login<>$2 AND ($3 OR NOT EXISTS(
+           SELECT FROM employed other WHERE other.login=d.login AND other.org<>e.org)),
+         'stale',checked is null or checked<now()-interval '10 seconds') from device d join employee e using(login) where e.org=$1 and not d.reserve order by name").bind(&u.org).bind(&u.login).bind(u.role=="security").fetch_all(&mut *db).await?
+    } else {
+        vec![]
+    };
+    let tickets = scalar::<_, V>(
+        "select to_jsonb(t) from ticket t where org=$1 and (person=$2 or $3) order by created desc",
+    )
+    .bind(&u.org)
+    .bind(&u.person)
+    .bind(u.role == "it")
+    .fetch_all(&mut *db)
+    .await?;
+    let equipment =
+        scalar::<_, V>("select to_jsonb(t) from equipment t where org=$1 and (person=$2 or $3)")
+            .bind(&u.org)
+            .bind(&u.person)
+            .bind(u.role == "it" || u.role == "hr")
+            .fetch_all(&mut *db)
+            .await?;
+    let people = if is_large {
+        scalar::<_, V>(
+            "SELECT jsonb_build_object('id',id,'name',name,'job',job,'dept',dept,'city',city,'number',number)
+             FROM employed
+             WHERE org=$1 AND (
+                id=$2
+                OR id IN (SELECT manager FROM department WHERE org=$1 AND manager IS NOT NULL)
+                OR id IN (SELECT person FROM mandate_request WHERE org=$1)
+                OR id IN (SELECT person FROM power WHERE org=$1)
+                OR id IN (SELECT person FROM seal WHERE org=$1 AND person IS NOT NULL)
+             )
+             ORDER BY name, id LIMIT 100",
+        )
+        .bind(&u.org)
+        .bind(&u.person)
+        .fetch_all(&mut *db)
+        .await?
+    } else {
+        scalar::<_, V>(
+            "select jsonb_build_object('id',id,'name',name,'job',job,'dept',dept,'city',city,'number',number) from employed where org=$1 order by name,id",
+        )
+        .bind(&u.org)
+        .fetch_all(&mut *db)
+        .await?
+    };
+    let shipment: V = scalar("select to_jsonb(s)-'signer'-'power' from shipment s")
+        .fetch_one(&mut *db)
+        .await?;
+    let offices = if u.role == "security" {
+        scalar::<_, V>("select to_jsonb(o) from org o join employed e on e.org=o.id where e.login=$1 and e.role='security' order by o.id").bind(&u.login)
+            .fetch_all(&mut *db)
+            .await?
+    } else {
+        vec![]
+    };
+    let mut mandate_templates: Vec<V> = scalar::<_, V>(
+        "SELECT jsonb_build_object(
+            'id', 'route-' || coalesce(o.code, 'org'),
+            'title', coalesce(l.subject, 'Типовое поручение организации'),
+            'scope', CASE WHEN o.code='ПЛ' THEN 'Подписать в ЭДО один акт монтажа по заказу к договору' ELSE 'Действовать по поручению: ' || coalesce(l.subject, 'согласованный документ') END,
+            'exclusions', coalesce(l.exclusions, 'Без изменения цены, приёма оплаты и передоверия'),
+            'days', 30
+         )
+         FROM legal_client_link l JOIN org o ON o.id=l.org
+         WHERE l.org=$1 AND l.enabled
+         LIMIT 5",
+    )
+    .bind(&u.org)
+    .fetch_all(&mut *db)
+    .await?;
+    mandate_templates.push(json!({
+        "id": "contract",
+        "title": "Договор поставки",
+        "scope": "Договоры поставки",
+        "exclusions": "Без передоверия и изменения кредитного лимита",
+        "days": 90
+    }));
+    mandate_templates.push(json!({
+        "id": "receipt",
+        "title": "Получение товара по накладной",
+        "scope": "Получение товара по накладной",
+        "exclusions": "Без подписания финансовых обязательств и передоверия",
+        "days": 30
+    }));
+    let summary: V = scalar(
+        "SELECT jsonb_build_object(
+            'awaitingSign', (SELECT count(*) FROM power WHERE org=$1 AND status='draft'),
+            'waitingFns', (SELECT count(*) FROM power WHERE org=$1 AND status IN ('registering','revoking')),
+            'activePowers', (SELECT count(*) FROM power WHERE org=$1 AND status='active' AND until_date>=current_date),
+            'expiring30', (SELECT count(*) FROM power WHERE org=$1 AND status='active' AND until_date BETWEEN current_date AND current_date+30),
+            'expiring7', (SELECT count(*) FROM power WHERE org=$1 AND status='active' AND until_date BETWEEN current_date AND current_date+7),
+            'expiringCerts30', (SELECT count(*) FROM employee WHERE org=$1 AND active AND status='active' AND cert BETWEEN current_date AND current_date+30),
+            'suspendedStaff', (SELECT count(*) FROM employee WHERE org=$1 AND active AND status='suspended'),
+            'openTasks', (SELECT count(*) FROM task WHERE org=$1 AND closed IS NULL),
+            'pendingNotices', (SELECT count(*) FROM operation WHERE org=$1 AND kind='mail' AND handed_at IS NULL AND (done IS NULL OR result IN ('Нужно вручить лично','Отправлено учебное SMS'))),
+            'criticalCounterpartiesPending', (SELECT count(*) FROM counterparty_notice n JOIN counterparty cp ON cp.id=n.counterparty_id AND cp.org=n.org WHERE n.org=$1 AND n.status='pending' AND cp.criticality='high'),
+            'openRpaTasks', (SELECT count(*) FROM task WHERE org=$1 AND kind='revoke_automation' AND closed IS NULL),
+            'unconfirmedVpn', (SELECT count(*) FROM device d JOIN employee e USING(login) WHERE e.org=$1 AND NOT d.reserve AND (d.checked IS NULL OR d.checked<now()-interval '10 seconds' OR (d.revoked IS NOT NULL AND d.confirmed))),
+            'fnsIncidents', (SELECT count(*) FROM fns_incident i JOIN operation o ON o.id=i.operation_id WHERE o.org=$1 AND i.resolved IS NULL)
+        )",
+    )
+    .bind(&u.org)
+    .fetch_one(&mut *db)
+    .await?;
+    Ok(json!({
+        "isLegalClientView": false,
+        "isLargeOrg": is_large,
+        "employeeTotal": employee_total,
+        "hasContract": has_contract,
+        "canFinishShipment": can_finish_shipment,
+        "facets": {"depts": depts, "cities": cities},
+        "summary": summary,
+        "mandateTemplates": mandate_templates,
+        "admin":admin::view(db,u).await?,
+        "workspace":workspace::view(db,u).await?,
+        "fnsMode":fns_mode,
+        "approvalDone":approval_done,
+        "mandates":mandates,
+        "employees":emp,
+        "powers":powers,
+        "seals":seals,
+        "acts":acts,
+        "requests":requests,
+        "tasks":tasks,
+        "cases":cases,
+        "devices":devices,
+        "tickets":tickets,
+        "equipment":equipment,
+        "people":people,
+        "shipment":shipment,
+        "offices":offices,
+        "self":u.person
+    }))
+}
+fn cursor(params: &HashMap<String, String>) -> Result<Option<i64>> {
+    params
+        .get("before")
+        .map(|v| v.parse::<i64>().ok().filter(|n| *n > 0).ok_or_else(invalid))
+        .transpose()
+}
+
+fn log_object(id: Option<&String>) -> String {
+    id.and_then(|s| s.parse::<i64>().ok())
+        .filter(|n| *n > 0)
+        .map(|n| n.to_string())
+        .unwrap_or_else(|| "Журнал событий".into())
+}
+
+// No body extractor and no write permission check: this handler never mutates
+// the log entry. An authenticated attempt is recorded even without a CSRF token.
+pub async fn deny_log_change(
+    State(pool): State<PgPool>,
+    h: HeaderMap,
+    method: axum::http::Method,
+    Path(params): Path<HashMap<String, String>>,
+) -> Result<Response> {
+    let mut db = pool.acquire().await?;
+    let org = params.get("org").ok_or_else(missing)?;
+    match user(&mut db, &h, org, false).await {
+        Ok(u) => {
+            let action = if method == axum::http::Method::DELETE {
+                "Попытка удаления из журнала"
+            } else {
+                "Попытка изменения журнала"
+            };
+            audit(
+                &mut db,
+                org,
+                &u.login,
+                action,
+                &log_object(params.get("id")),
+            )
+            .await?;
+        }
+        Err(err) if err.0 >= 500 => return Err(err),
+        Err(_) => {}
+    }
+    let allow = if params.contains_key("id") {
+        ""
+    } else {
+        "GET, HEAD"
+    };
+    Ok((StatusCode::METHOD_NOT_ALLOWED, [("allow", allow)]).into_response())
+}
+
+pub async fn security_report(
+    State(pool): State<PgPool>,
+    h: HeaderMap,
+    Path(org): Path<String>,
+) -> Result<Json<V>> {
+    let mut tx = pool.begin().await?;
+    let u = user(&mut tx, &h, &org, false).await?;
+    if u.via_legal_link || !matches!(u.role.as_str(), "security" | "audit") {
+        audit(&mut tx, &org, &u.login, "Отказ в доступе", "Отчёт ИБ").await?;
+        tx.commit().await?;
+        return Err(denied());
+    }
+    tenant(&mut tx, &org).await?;
+    let meta = q("SELECT title, code, hq, fns_mode, dataset FROM org WHERE id=$1")
+        .bind(&org)
+        .fetch_one(&mut *tx)
+        .await?;
+    let summary: V = scalar(
+        "SELECT jsonb_build_object(
+            'employeesTotal', (SELECT count(*) FROM employee WHERE org=$1),
+            'employeesActive', (SELECT count(*) FROM employee WHERE org=$1 AND active AND status='active' AND (fired IS NULL OR fired>now())),
+            'employeesSuspended', (SELECT count(*) FROM employee WHERE org=$1 AND active AND status='suspended'),
+            'employeesFired', (SELECT count(*) FROM employee WHERE org=$1 AND NOT (active AND (fired IS NULL OR fired>now()))),
+            'activePowers', (SELECT count(*) FROM power WHERE org=$1 AND status='active' AND until_date>=current_date),
+            'waitingFns', (SELECT count(*) FROM power WHERE org=$1 AND status IN ('registering','revoking')),
+            'fnsIncidentsOpen', (SELECT count(*) FROM fns_incident i JOIN operation o ON o.id=i.operation_id WHERE o.org=$1 AND i.resolved IS NULL),
+            'expiringPowers30', (SELECT count(*) FROM power WHERE org=$1 AND status='active' AND until_date BETWEEN current_date AND current_date+30),
+            'expiringPowers7', (SELECT count(*) FROM power WHERE org=$1 AND status='active' AND until_date BETWEEN current_date AND current_date+7),
+            'expiringCerts30', (SELECT count(*) FROM employee WHERE org=$1 AND active AND status='active' AND cert BETWEEN current_date AND current_date+30),
+            'openTasks', (SELECT count(*) FROM task WHERE org=$1 AND closed IS NULL),
+            'pendingNotices', (SELECT count(*) FROM operation WHERE org=$1 AND kind='mail' AND handed_at IS NULL AND (done IS NULL OR result IN ('Нужно вручить лично','Отправлено учебное SMS'))),
+            'criticalCounterpartiesPending', (SELECT count(*) FROM counterparty_notice n JOIN counterparty cp ON cp.id=n.counterparty_id AND cp.org=n.org WHERE n.org=$1 AND n.status='pending' AND cp.criticality='high'),
+            'openRpaTasks', (SELECT count(*) FROM task WHERE org=$1 AND kind='revoke_automation' AND closed IS NULL),
+            'unconfirmedVpn', (SELECT count(*) FROM device d JOIN employee e USING(login) WHERE e.org=$1 AND NOT d.reserve AND (d.checked IS NULL OR d.checked<now()-interval '10 seconds' OR (d.revoked IS NOT NULL AND d.confirmed))),
+            'journalTamper24h', (SELECT count(*) FROM security_log.audit WHERE org=$1 AND created>now()-interval '24 hours' AND action LIKE 'Попытка %журнал%'),
+            'accessDenied24h', (SELECT count(*) FROM security_log.audit WHERE org=$1 AND created>now()-interval '24 hours' AND action='Отказ в доступе')
+        )",
+    )
+    .bind(&org)
+    .fetch_one(&mut *tx)
+    .await?;
+    let pending_ops = scalar::<_, V>(
+        "SELECT jsonb_build_object(
+            'powerId', p.id, 'holder', e.name, 'number', e.number, 'status', p.status,
+            'syncStatus', o.sync_status, 'attempts', o.tries,
+            'waitingSeconds', greatest(0, extract(epoch from now()-o.created))::bigint
+         )
+         FROM power p
+         JOIN employee e ON e.org=p.org AND e.id=p.person
+         LEFT JOIN LATERAL (
+            SELECT * FROM operation WHERE org=p.org AND object=p.id AND kind IN ('sign','revoke')
+            ORDER BY created DESC LIMIT 1
+         ) o ON true
+         WHERE p.org=$1 AND p.status IN ('registering','revoking')
+         ORDER BY o.created ASC NULLS LAST LIMIT 50",
+    )
+    .bind(&org)
+    .fetch_all(&mut *tx)
+    .await?;
+    let generated_at = Utc::now().to_rfc3339();
+    let payload = json!({
+        "org": meta.get::<String, _>("title"),
+        "code": meta.get::<Option<String>, _>("code"),
+        "hq": meta.get::<Option<String>, _>("hq"),
+        "fnsMode": meta.get::<String, _>("fns_mode"),
+        "dataset": meta.get::<String, _>("dataset"),
+        "generatedAt": generated_at,
+        "generatedBy": u.login,
+        "summary": summary,
+        "pendingOperations": pending_ops,
+        "note": "Отчёт не содержит ИНН, СНИЛС, паролей, ключей VPN и токенов сеансов. Внешние статусы ФНС и ЭДО учебные."
+    });
+    let hash = digest(&payload.to_string());
+    audit(
+        &mut tx,
+        &org,
+        &u.login,
+        "Формирование отчёта ИБ",
+        &hash[..16],
+    )
+    .await?;
+    tx.commit().await?;
+    Ok(Json(json!({ "report": payload, "sha256": hash })))
+}
+
+// Reading a page is explicit. Polling the dashboard neither fetches the log
+// nor records a view event. The read event itself appears on the next visit.
+pub async fn events(
+    State(pool): State<PgPool>,
+    h: HeaderMap,
+    Path(org): Path<String>,
+    Query(params): Query<HashMap<String, String>>,
+) -> Result<Response> {
+    let mut connection = pool.acquire().await?;
+    let db = &mut *connection;
+    let u = user(db, &h, &org, false).await?;
+    if !matches!(u.role.as_str(), "security" | "audit") {
+        audit(db, &u.org, &u.login, "Отказ в доступе", "Журнал событий").await?;
+        return Err(denied());
+    }
+    let before = cursor(&params)?;
+    let rows = scalar::<_, V>(
+        "SELECT to_jsonb(a) FROM security_log.audit a
+         WHERE org=$1 AND ($2::bigint IS NULL OR id<$2)
+         ORDER BY id DESC LIMIT 100",
+    )
+    .bind(&u.org)
+    .bind(before)
+    .fetch_all(&mut *db)
+    .await?;
+    audit(db, &u.org, &u.login, "Просмотр журнала", "Журнал событий").await?;
+    Ok(Json(rows).into_response())
+}
+
+pub async fn handle(
+    State(pool): State<PgPool>,
+    h: HeaderMap,
+    Path((org, path)): Path<(String, String)>,
+    Query(params): Query<HashMap<String, String>>,
+) -> Result<Response> {
+    let mut tx = pool.begin().await?;
+    let u = user(&mut tx, &h, &org, false).await?;
+    tenant(&mut tx, &org).await?;
+    let result = read_scoped(&mut tx, u, org, path, &params).await;
+    // Keep an explicit access-denied audit record even for rejected reads.
+    tx.commit().await?;
+    result
+}
+async fn read_scoped(
+    db: &mut PgConnection,
+    u: User,
+    org: String,
+    path: String,
+    params: &HashMap<String, String>,
+) -> Result<Response> {
+    let parts = path.split('/').collect::<Vec<_>>();
+    // Cross-entity legal link grants ONLY dashboard (scoped) and mandates endpoints.
+    if u.via_legal_link {
+        let allowed = matches!(
+            parts.as_slice(),
+            ["dashboard"] | ["mandates"] | ["mandates", _]
+        );
+        if !allowed {
+            audit(
+                db,
+                &org,
+                &u.login,
+                "Отказ в доступе",
+                "Чужой раздел клиента",
+            )
+            .await?;
+            return Err(denied());
+        }
+    }
+    match parts.as_slice() {
+        ["workspace", rest @ ..] => workspace::read(db, &u, rest).await,
+        ["people"] => Ok(Json(people_search(db, &u, params).await?).into_response()),
+        ["employees"] => {
+            if params.get("paged").map(String::as_str) == Some("1")
+                || params.contains_key("page")
+                || params.contains_key("dept")
+                || params.contains_key("city")
+                || params.contains_key("state")
+                || params.contains_key("q")
+                || params.contains_key("sort")
+            {
+                return Ok(Json(employees_paged(db, &u, params).await?).into_response());
+            }
+            let total: i64 = scalar("SELECT count(*) FROM employee WHERE org=$1")
+                .bind(&u.org)
+                .fetch_one(&mut *db)
+                .await?;
+            if total > 100 {
+                return Ok(Json(employees_paged(db, &u, params).await?).into_response());
+            }
+            let mut data = view(db, &u).await?;
+            Ok(Json(data["employees"].take()).into_response())
+        }
+        ["employees", id] => {
+            if !u.staff() && *id != u.person {
+                audit(db, &org, &u.login, "Отказ в доступе", "Чужая карточка").await?;
+                return Err(denied());
+            }
+            Ok(Json(employee_row_json(db, &u, id).await?).into_response())
+        }
+        ["powers", id, "xml"] => {
+            u.allow(&["hr", "security"])?;
+            let xml: String = scalar("SELECT xml FROM power WHERE org=$1 AND id=$2")
+                .bind(&org)
+                .bind(id)
+                .fetch_one(&mut *db)
+                .await?;
+            audit(db, &org, &u.login, "Техническая проверка доверенности", id).await?;
+            Ok((
+                [
+                    ("content-type", "application/xml; charset=utf-8"),
+                    ("content-disposition", "attachment; filename=power.xml"),
+                ],
+                xml,
+            )
+                .into_response())
+        }
+        ["operations", id] => {
+            require(u.staff(), denied())?;
+            let data: V = scalar("select to_jsonb(o) from operation o where org=$1 and id=$2")
+                .bind(org)
+                .bind(id)
+                .fetch_one(&mut *db)
+                .await?;
+            Ok(Json(data).into_response())
+        }
+        ["resources", id] => {
+            let document = match *id {
+                "journal" => {
+                    let allowed = u.role=="warehouse" || scalar::<_,bool>(
+                        "SELECT EXISTS(SELECT FROM request
+                         WHERE org=$1 AND person=$2 AND resource='journal'
+                         AND status='granted' AND until_date>=current_date)"
+                    ).bind(&org).bind(&u.person).fetch_one(&mut *db).await?;
+                    allowed.then(||json!({"title":"Приёмка № 81","text":"Склад Н-2 · 32 палеты · Проверено кладовщиком"}))
+                }
+                "contract" | "approval" => scalar::<_,V>(
+                    "SELECT jsonb_build_object('title',title,'text',body,'approved',approved_at IS NOT NULL)
+                     FROM elma_rights WHERE org=$1 AND person=$2 AND kind=$3"
+                ).bind(&org).bind(&u.person).bind(id).fetch_optional(&mut *db).await?,
+                _ => return Err(missing())
+            };
+            audit(
+                db,
+                &org,
+                &u.login,
+                if document.is_some() {
+                    "Чтение документа"
+                } else {
+                    "Отказ в доступе"
+                },
+                id,
+            )
+            .await?;
+            let document = document.ok_or_else(denied)?;
+            let online: bool = if *id == "journal" {
+                scalar(
+                    "SELECT coalesce((SELECT online FROM org WHERE has_warehouse ORDER BY id LIMIT 1),
+                                    (SELECT online FROM org WHERE id=$1))",
+                )
+                .bind(&org)
+                .fetch_one(&mut *db)
+                .await?
+            } else {
+                scalar("SELECT online FROM org WHERE id=$1")
+                    .bind(&org)
+                    .fetch_one(&mut *db)
+                    .await?
+            };
+            require(online, Error(503, "Офис недоступен"))?;
+            Ok(Json(document).into_response())
+        }
+        ["dashboard"] => Ok(Json(view(db, &u).await?).into_response()),
+        ["mandates"] | ["mandates", _] => {
+            let mut data = view(db, &u).await?;
+            let mut list = data["mandates"].take();
+            if let Some(id) = parts.get(1) {
+                return Ok(Json(
+                    list.as_array_mut()
+                        .unwrap()
+                        .iter_mut()
+                        .find(|r| r["id"] == **id)
+                        .ok_or_else(missing)?
+                        .take(),
+                )
+                .into_response());
+            }
+            Ok(Json(list).into_response())
+        }
+        [key] | [key, _]
+            if ["cases", "tasks", "requests", "powers", "seals", "acts"].contains(key) =>
+        {
+            let mut data = view(db, &u).await?;
+            let mut list = data[*key].take();
+            if let Some(id) = parts.get(1) {
+                return Ok(Json(
+                    list.as_array_mut()
+                        .unwrap()
+                        .iter_mut()
+                        .find(|r| r["id"] == **id)
+                        .ok_or_else(missing)?
+                        .take(),
+                )
+                .into_response());
+            }
+            Ok(Json(list).into_response())
+        }
+        _ => Err(missing()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn journal_change_records_only_valid_event_ids() {
+        assert_eq!(log_object(None), "Журнал событий");
+        assert_eq!(log_object(Some(&"0042".to_owned())), "42");
+        for bad in ["0", "-1", "1.5", "", "secret", "9223372036854775808"] {
+            assert_eq!(log_object(Some(&bad.to_owned())), "Журнал событий");
+        }
+    }
+    #[test]
+    fn cursor_accepts_only_positive_event_ids() {
+        let mut query = HashMap::new();
+        assert!(matches!(cursor(&query), Ok(None)));
+        query.insert("before".to_owned(), "12".to_owned());
+        assert!(matches!(cursor(&query), Ok(Some(12))));
+        for bad in ["0", "-1", "1.5", "", "9223372036854775808"] {
+            query.insert("before".to_owned(), bad.to_owned());
+            assert!(matches!(cursor(&query), Err(Error(422, _))));
+        }
+    }
+}

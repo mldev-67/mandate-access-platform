@@ -1,0 +1,168 @@
+@font-face {
+  font-family: Manrope;
+  src: url(../font/manrope-cyrillic-wght-normal.woff2) format('woff2');
+  font-weight: 200 800;
+  font-display: swap;
+  unicode-range: U+0400-045F,U+0490-0491,U+04B0-04B1,U+2116;
+}
+@font-face {
+  font-family: Manrope;
+  src: url(../font/manrope-latin-wght-normal.woff2) format('woff2');
+  font-weight: 200 800;
+  font-display: swap;
+  unicode-range: U+0000-00FF,U+2000-206F;
+}
+@font-face {
+  font-family: Oswald;
+  src: url(../font/oswald-cyrillic-wght-normal.woff2) format('woff2');
+  font-weight: 200 700;
+  font-display: swap;
+  unicode-range: U+0400-045F,U+0490-0491,U+04B0-04B1,U+2116;
+}
+#keycloak-bg {
+  --bg: #edf3fa;
+  --sky: #dceaff;
+  --paper: #ffffffeb;
+  --ink: #152034;
+  --brand: #095ec8;
+  --accent: #095ec8;
+  --line: #15325b22;
+  --field: #f9fbfe;
+  --pf-v5-global--FontFamily--text: Manrope, -apple-system, system-ui, sans-serif;
+  --pf-v5-global--FontFamily--heading: var(--pf-v5-global--FontFamily--text);
+  --pf-v5-global--primary-color--100: var(--brand);
+  --pf-v5-global--link--Color: var(--accent);
+  font-family: var(--pf-v5-global--FontFamily--text);
+  color: var(--ink);
+  background: radial-gradient(80% 75% at 20% 0%, var(--sky), transparent 84%),var(--bg);
+  background-attachment: fixed;
+  height: auto;
+  min-height: 100dvh;
+  -webkit-font-smoothing: antialiased;
+}
+.pf-v5-theme-dark #keycloak-bg {
+  --bg: #101721;
+  --sky: #152b48;
+  --paper: #1b2534f0;
+  --ink: #f1f6ff;
+  --brand: #1768ce;
+  --accent: #82baff;
+  --line: #b9d1ff38;
+  --field: #202c3f;
+}
+.pf-v5-c-login {
+  min-height: 100dvh;
+  padding: clamp(18px,4vw,36px) 15px;
+  background: transparent;
+}
+.pf-v5-c-login__container {
+  display: grid;
+  width: min(100%,32rem);
+  margin-inline: auto;
+  grid-template-columns: minmax(0,1fr);
+  gap: 20px;
+}
+#kc-header { padding: 0; margin: 0; min-height: 0; height: auto; flex: none }
+#kc-header-wrapper {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 11px;
+  font: 560 34px/1.2 Oswald, Manrope, sans-serif;
+  color: var(--ink) !important;
+  text-transform: none;
+  letter-spacing: -.025em;
+}
+#kc-header-wrapper::before {
+  content: "";
+  width: 38px; height: 38px;
+  background: var(--accent);
+  mask: url(../img/compass.svg) center/contain no-repeat;
+}
+.pf-v5-c-login__main {
+  width: 100%;
+  align-self: stretch;
+  padding: clamp(20px,4vw,34px);
+  border-radius: 25px;
+  border: 1px solid var(--line);
+  background: var(--paper);
+  box-shadow: 0 18px 75px #002d680f;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+#keycloak-bg .pf-v5-c-login__main-header {
+  align-items: center;
+  grid-template-columns: minmax(0,1fr) auto;
+  gap: 15px;
+  border: none;
+  padding: 0 0 22px;
+}
+#kc-page-title {
+  color: var(--ink);
+  font: 735 clamp(21px,4.6vw,27px)/1.2 Manrope,system-ui,sans-serif;
+  letter-spacing: -.035em;
+}
+.pf-v5-c-login__main-body, .pf-v5-c-login__main-footer { padding: 0 }
+#keycloak-bg .pf-v5-c-form__label-text { font-weight: 680 }
+#keycloak-bg .pf-v5-c-form-control,
+#keycloak-bg .pf-v5-c-button.pf-m-control {
+  background: var(--field);
+  border-radius: 11px;
+  min-height: 42px;
+  align-items: center;
+}
+#keycloak-bg .pf-v5-c-form-control::before,
+#keycloak-bg .pf-v5-c-form-control::after,
+#keycloak-bg .pf-v5-c-button::after { border-radius: inherit }
+#keycloak-bg .pf-v5-c-form-control:not(.pf-m-error):not(:focus-within)::after { border-color: var(--line) }
+#keycloak-bg .pf-v5-c-button {
+  border-radius: 11px;
+  font: 675 15px/1.5 Manrope,system-ui,sans-serif;
+  min-height: 44px;
+}
+#keycloak-bg .pf-v5-c-button.pf-m-primary { color: #fff; background: var(--brand) }
+#keycloak-bg .pf-v5-c-button.pf-m-primary:enabled:hover { background: #084fa7 }
+#keycloak-bg .pf-v5-c-input-group { gap: 6px }
+#keycloak-bg .pf-v5-c-form { row-gap: 17px }
+#keycloak-bg .pf-v5-c-form-control select { font-size: 14px }
+#keycloak-bg .pf-v5-c-form-control input { min-height: 44px }
+#keycloak-bg :focus-visible { outline: 2px solid var(--accent); outline-offset: 3px }
+#kc-totp-settings li + li { margin-top: 11px }
+#kc-totp-settings a { color: var(--accent) }
+#kc-totp-settings img { background: #fff; padding: 8px; max-width: 100%; height: auto }
+@media (max-width: 450px) {
+  #keycloak-bg .pf-v5-c-login__main-header { grid-template-columns: minmax(0,1fr); gap: 8px }
+  .pf-v5-c-login__main-header-utilities { justify-self: start }
+  #kc-header-wrapper { font-size: 29px }
+}
+/* Avoid PatternFly's horizontal container padding and spacer tracks. */
+#keycloak-bg .pf-v5-c-login__container {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  min-height: 0;
+  height: auto;
+  width: min(100%, 31rem);
+  margin: auto;
+  padding: 0;
+  gap: 25px;
+}
+#keycloak-bg .pf-v5-c-login__main-header {
+  display: flex;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 14px;
+}
+#kc-page-title {
+  word-break: normal;
+  overflow-wrap: normal;
+  hyphens: none;
+  text-wrap: balance;
+  max-width: 100%;
+}
+#keycloak-bg .pf-v5-c-login__main-header-utilities { width: auto; min-width: 0; max-width: 100% }
+#keycloak-bg #login-select-toggle { max-width: 132px }
+#keycloak-bg .pf-v5-c-form-control input:focus-visible { outline: none }
+#keycloak-bg .pf-v5-c-form-control:focus-within { outline: 2px solid var(--accent); outline-offset: 2px }
+#keycloak-bg :is(.pf-v5-c-login__main-body, .pf-v5-c-form, .pf-v5-c-form__group, .pf-v5-c-form__actions) { min-width: 0 }
+#keycloak-bg .pf-v5-c-form__actions { flex-wrap: wrap }

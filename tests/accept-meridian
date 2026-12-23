@@ -1,0 +1,114 @@
+#!/bin/sh
+# Isolated disposable Meridian verification (10 companies, 25,000 staff, Polaris E2E).
+set -eu
+cd "$(dirname "$0")/.."
+export PATH="$PATH:/usr/local/bin:/opt/homebrew/bin:/Applications/Docker.app/Contents/Resources/bin"
+umask 077
+unset COMPOSE_FILE COMPOSE_ENV_FILES COMPOSE_PROFILES SEVER_DB VPN_ENDPOINT
+export COMPOSE_PROJECT_NAME="sever-meridian-qa-$(openssl rand -hex 4)"
+mkdir -p .local
+scratch=$(mktemp -d "$PWD/.local/$COMPOSE_PROJECT_NAME.XXXXXXXX")
+repo_root=$(cd .. && pwd)
+trap 'exit 1' INT TERM
+cleanup() {
+    cd "$scratch"
+    if test -f .local/env; then
+        docker compose --env-file .local/env -f compose.yaml -f compose.meridian.yaml down --volumes --rmi local --timeout 3 >/dev/null 2>&1 || {
+            echo "Проверьте остановку $COMPOSE_PROJECT_NAME в $scratch" >&2
+            return 1
+        }
+    fi
+    cd "$repo_root/sever"
+    rm -rf -- "$scratch"
+}
+trap cleanup EXIT
+umask 022
+mkdir "$scratch/web"
+cp -R .dockerignore Cargo.toml Cargo.lock infra src tests run "$scratch/"
+cp -R web/index.html web/package*.json web/tsconfig.json web/src "$scratch/web/"
+sed '/^    ports: /d' compose.yaml > "$scratch/compose.yaml"
+cat > "$scratch/compose.meridian.yaml" <<EOF
+name: $COMPOSE_PROJECT_NAME
+services:
+  meridian-init:
+    image: postgres:18-alpine
+    depends_on:
+      audit-init: {condition: service_completed_successfully}
+    networks: [data]
+    environment:
+      PGHOST: db
+      PGUSER: postgres
+      PGDATABASE: portal
+      PGPASSWORD: \${ROOT_PASS:?}
+    working_dir: /meridian
+    volumes:
+      - $repo_root/output/meridian:/meridian:ro
+    entrypoint: ["sh", "-c"]
+    command:
+      - |
+        set -eu
+        exists=\$\$(psql -X -tAc "SELECT to_regclass('meridian_source.companies') IS NOT NULL")
+        if [ "\$\$exists" = "t" ]; then
+          echo "meridian_source already loaded"
+        else
+          psql -X -v ON_ERROR_STOP=1 -f import.sql
+        fi
+        psql -X -v ON_ERROR_STOP=1 -c "REVOKE ALL ON SCHEMA meridian_source FROM PUBLIC; GRANT USAGE ON SCHEMA meridian_source TO portal; GRANT SELECT ON ALL TABLES IN SCHEMA meridian_source TO portal;"
+  migrate:
+    environment:
+      SEVER_DATASET: meridian
+    depends_on:
+      meridian-init: {condition: service_completed_successfully}
+EOF
+# Override run inside scratch to pass compose.meridian.yaml
+cat > "$scratch/run" <<'RUNEOF'
+#!/bin/sh
+set -eu
+cd "$(dirname "$0")"
+if [ ! -f .local/env ]; then SEVER_DATASET=meridian node infra/init.mjs; fi
+node infra/audit/secrets.mjs
+if [ "$#" = 0 ]; then
+  (cd web && npm ci && npm run build)
+  set -- up --build -d
+fi
+exec docker compose --env-file .local/env -f compose.yaml -f compose.meridian.yaml "$@"
+RUNEOF
+chmod +x "$scratch/run"
+# Make playwright/otpauth available via symlink to avoid re-installing
+ln -s "$repo_root/sever/web/node_modules" "$scratch/web/node_modules"
+cd "$scratch"
+echo "Проверка Meridian, проект $COMPOSE_PROJECT_NAME"
+SEVER_DATASET=meridian node infra/init.mjs
+node infra/audit/secrets.mjs
+(cd web && npm run build)
+docker compose --env-file .local/env -f compose.yaml -f compose.meridian.yaml up --build -d || {
+    echo "=== MIGRATE LOGS ==="
+    docker compose --env-file .local/env -f compose.yaml -f compose.meridian.yaml logs migrate --tail 40 || true
+    exit 1
+}
+i=0
+until ./run exec -T vpn curl -sf http://keycloak:8080/realms/sever/.well-known/openid-configuration >/dev/null; do
+    i=$((i+1))
+    if [ "$i" -gt 90 ]; then echo 'Не дождались Keycloak' >&2; exit 1; fi
+    sleep 2
+done
+./run ps
+echo "=== DB VERIFICATION ==="
+./run exec -T db psql -X -U postgres -d portal -c "
+SELECT 'companies' AS metric, count(*)::text AS val FROM org WHERE dataset='meridian'
+UNION ALL SELECT 'employees', count(*)::text FROM employee
+UNION ALL SELECT 'employees_with_login', count(*)::text FROM employee WHERE login IS NOT NULL
+UNION ALL SELECT 'site_admins_elevated', count(*)::text FROM employee WHERE job='Администратор сайта' AND role<>'employee'
+UNION ALL SELECT 'owners', count(*)::text FROM org_owner
+UNION ALL SELECT 'legal_links', count(*)::text FROM legal_client_link
+UNION ALL SELECT 'mandate_requests_legal', count(*)::text FROM mandate_request WHERE stage='legal'
+UNION ALL SELECT 'active_powers', count(*)::text FROM power WHERE status='active'
+UNION ALL SELECT 'departments', count(*)::text FROM department
+UNION ALL SELECT 'rls_tables', count(*)::text FROM pg_tables WHERE schemaname='public' AND rowsecurity;
+"
+SHOT_DIR="$repo_root/output/report" node tests/meridian.mjs || {
+    echo "=== API LOGS ==="
+    ./run logs api --tail 40 || true
+    exit 1
+}
+echo "PASS meridian"

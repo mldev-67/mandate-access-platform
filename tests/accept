@@ -1,0 +1,69 @@
+#!/bin/sh
+# Use a private tree, a fresh realm, independent Docker volumes and no published VPN port.
+set -eu
+cd "$(dirname "$0")/.."
+case "${1:-all}" in
+    all) ./tests/accept business; exec ./tests/accept security ;;
+    quick|business|security) suite=$1 ;;
+    *) echo 'Usage: ./tests/accept [quick|business|security]' >&2; exit 2 ;;
+esac
+umask 077
+unset COMPOSE_FILE COMPOSE_ENV_FILES COMPOSE_PROFILES SEVER_DB VPN_ENDPOINT
+export COMPOSE_PROJECT_NAME="sever-qa-$(openssl rand -hex 8)"
+mkdir -p .local
+scratch=$(mktemp -d "$PWD/.local/$COMPOSE_PROJECT_NAME.XXXXXXXX")
+trap 'exit 1' INT TERM
+cleanup() {
+    cd "$scratch"
+    if test -f .local/env; then
+        ./run down --volumes --rmi local --timeout 3 >/dev/null 2>&1 || {
+            echo "Проверьте остановку $COMPOSE_PROJECT_NAME в $scratch" >&2
+            return 1
+        }
+    fi
+    cd ..
+    rm -rf -- "$scratch"
+}
+trap cleanup EXIT
+# The private parent protects the tree. Bind-mounted assets must be readable by the service users.
+umask 022
+mkdir "$scratch/web"
+cp -R .dockerignore Cargo.toml Cargo.lock infra src tests run "$scratch/"
+cp -R web/index.html web/package*.json web/tsconfig.json web/src "$scratch/web/"
+sed '/^    ports: /d' compose.yaml > "$scratch/compose.yaml"
+if test -f .local/assistant.gguf && test "$suite" = business; then
+    mkdir "$scratch/.local"
+    ln .local/assistant.gguf "$scratch/.local/assistant.gguf"
+    export EXPECT_MODEL=1
+else
+    export EXPECT_MODEL=off
+fi
+cd "$scratch"
+echo "Проверка $suite, проект $COMPOSE_PROJECT_NAME"
+./run
+i=0
+until ./run exec -T vpn curl -sf http://keycloak:8080/realms/sever/.well-known/openid-configuration >/dev/null; do
+    i=$((i+1))
+    if [ "$i" -gt 90 ]; then echo 'Не дождались Keycloak' >&2; exit 1; fi
+    sleep 2
+done
+./tests/isolation.sh
+./tests/audit-sql.sh
+if [ "$suite" = quick ]; then
+    ./tests/offices
+    node tests/services.mjs
+elif [ "$suite" = business ]; then
+    ./tests/offices
+    node tests/services.mjs
+    node tests/card.mjs
+    node tests/supply.mjs
+    RESTART_VPN=yes node tests/vpn.mjs
+else
+    RESTART_TEST=yes node tests/flow.mjs
+    node tests/admin.mjs
+    node tests/race.mjs
+    CHECK_T15=yes ./infra/backup/rehearse
+    node tests/workspace.mjs
+    node tests/audit.mjs
+fi
+echo "PASS $suite"

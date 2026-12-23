@@ -1,0 +1,7 @@
+#!/bin/sh
+set -eu
+cd "$(dirname "$0")/.."
+profile=$1; shift
+exec docker run --rm --cap-add=NET_ADMIN --network sever-vpn_wan --entrypoint sh \
+  -v "$PWD/.local/profiles/$profile.conf:/client.conf:ro" -v "$PWD/.local/tls/ca.crt:/ca.crt:ro" \
+  -v "$PWD/tests/client.sh:/connect:ro" sever-vpn-vpn /connect "$@"

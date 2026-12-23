@@ -1,0 +1,194 @@
+name: sever-vpn
+services:
+  db:
+    image: postgres:18-alpine
+    environment:
+      POSTGRES_PASSWORD: ${ROOT_PASS:?}
+      DB_PASS: ${DB_PASS}
+      KC_PASS: ${KC_PASS:?}
+    networks: [data]
+    volumes:
+      - portaldata:/var/lib/postgresql
+      - ./infra/db.sql:/docker-entrypoint-initdb.d/init.sql:ro
+    healthcheck:
+      test: ["CMD-SHELL","pg_isready -h 127.0.0.1 -U postgres"]
+      interval: 3s
+      timeout: 2s
+      retries: 20
+  audit-init:
+    image: postgres:18-alpine
+    depends_on:
+      db: {condition: service_healthy}
+    networks: [data]
+    environment:
+      PGHOST: db
+      PGUSER: postgres
+      PGDATABASE: ${SEVER_DB:-portal}
+      PGPASSWORD: ${ROOT_PASS:?}
+      RUNTIME_PASS: ${RUNTIME_PASS:?}
+      BACKUP_READER_PASS: ${BACKUP_READER_PASS:?}
+      AUDIT_READER_PASS: ${AUDIT_READER_PASS:?}
+    volumes: ["./infra/audit/source.sql:/source.sql:ro"]
+    command: ["psql", "-X", "-v", "ON_ERROR_STOP=1", "-f", "/source.sql"]
+  archive:
+    image: postgres:18-alpine
+    environment:
+      POSTGRES_DB: archive
+      POSTGRES_PASSWORD: ${ARCHIVE_ROOT_PASS:?}
+      AUDIT_WRITER_PASS: ${AUDIT_WRITER_PASS:?}
+    networks: [vault]
+    volumes:
+      - auditdata:/var/lib/postgresql
+      - ./infra/audit/archive.sql:/docker-entrypoint-initdb.d/archive.sql:ro
+    healthcheck:
+      test: ["CMD-SHELL","pg_isready -h 127.0.0.1 -U postgres -d archive"]
+      interval: 3s
+      timeout: 2s
+      retries: 20
+  audit-copy:
+    image: postgres:18-alpine
+    depends_on:
+      audit-init: {condition: service_completed_successfully}
+      archive: {condition: service_healthy}
+    networks: [data,vault]
+    environment:
+      SOURCE_DB: ${SEVER_DB:-portal}
+      AUDIT_READER_PASS: ${AUDIT_READER_PASS:?}
+      AUDIT_WRITER_PASS: ${AUDIT_WRITER_PASS:?}
+    user: postgres
+    entrypoint: ["sh", "/audit/sync.sh"]
+    volumes: ["./infra/audit:/audit:ro"]
+    read_only: true
+    tmpfs: ["/tmp"]
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD-SHELL", "test -f /tmp/ok && test $$(( $$(date +%s) - $$(stat -c %Y /tmp/ok) )) -lt 30"]
+      interval: 5s
+      timeout: 2s
+      retries: 2
+  keycloak:
+    image: quay.io/keycloak/keycloak:26.4
+    command: ["start","--import-realm"]
+    user: "0:0"
+    environment:
+      KC_DB: postgres
+      KC_DB_URL: jdbc:postgresql://db/identity
+      KC_DB_USERNAME: identity
+      KC_DB_PASSWORD: ${KC_PASS}
+      KC_HTTP_ENABLED: 'true'
+      KC_HOSTNAME: https://login.sever.net
+      KC_PROXY_HEADERS: xforwarded
+    depends_on:
+      db: {condition: service_healthy}
+    networks: [data,edge]
+    volumes:
+      - ./.local/realm.json:/opt/keycloak/data/import/sever-realm.json:ro
+      - ./infra/theme:/opt/keycloak/themes/sever:ro
+  mail:
+    image: axllent/mailpit:v1.27
+    networks: [data]
+  migrate:
+    build: {context: ., dockerfile: infra/api.Dockerfile}
+    environment:
+      DATABASE_URL: postgres://portal:${DB_PASS}@db/${SEVER_DB:-portal}
+    command: ["sever","migrate"]
+    networks: [data]
+    depends_on:
+      audit-init: {condition: service_completed_successfully}
+    volumes: ["./.local/users:/users:ro"]
+  api:
+    build: {context: ., dockerfile: infra/api.Dockerfile}
+    environment:
+      DATABASE_URL: postgres://portal_web:${RUNTIME_PASS:?}@db/${SEVER_DB:-portal}
+      GW_TOKEN: ${GW_TOKEN:?}
+    networks: [data,edge,monitor,inference]
+    depends_on:
+      migrate: {condition: service_completed_successfully}
+  backup:
+    image: postgres:18-alpine
+    depends_on:
+      audit-init: {condition: service_completed_successfully}
+      api: {condition: service_started}
+      keycloak: {condition: service_started}
+    networks: [data]
+    environment:
+      PGHOST: db
+      PGUSER: backup_reader
+      PGDATABASE: ${SEVER_DB:-portal}
+      PGPASSWORD: ${BACKUP_READER_PASS:?}
+    entrypoint: ["sh", "/snapshot.sh"]
+    restart: unless-stopped
+    volumes:
+      - snapshots:/copies
+      - ./infra/backup/snapshot.sh:/snapshot.sh:ro
+    healthcheck:
+      test: ["CMD-SHELL", "test -f /tmp/ok && test $$(( $$(date +%s) - $$(stat -c %Y /tmp/ok) )) -lt 900"]
+      interval: 15s
+      timeout: 2s
+      retries: 3
+  prometheus:
+    image: prom/prometheus:v3.5.0
+    networks: [monitor]
+    volumes:
+      - ./infra/monitor/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - ./infra/monitor/sever.rules.yml:/etc/prometheus/sever.rules.yml:ro
+      - monitoring:/prometheus
+  grafana:
+    image: grafana/grafana:12.3.3
+    networks: [monitor]
+    environment:
+      GF_SERVER_ROOT_URL: https://portal.sever.net/monitor/
+      GF_SERVER_SERVE_FROM_SUB_PATH: "true"
+      GF_AUTH_ANONYMOUS_ENABLED: "true"
+      GF_AUTH_ANONYMOUS_ORG_ROLE: Viewer
+      GF_AUTH_DISABLE_LOGIN_FORM: "true"
+      GF_SECURITY_ADMIN_PASSWORD: ${GRAFANA_PASS:?}
+      GF_ANALYTICS_REPORTING_ENABLED: "false"
+      GF_ANALYTICS_CHECK_FOR_UPDATES: "false"
+      GF_PLUGINS_PREINSTALL_DISABLED: "true"
+    volumes:
+      - ./infra/monitor/source.yaml:/etc/grafana/provisioning/datasources/sever.yaml:ro
+      - ./infra/monitor/provision.yaml:/etc/grafana/provisioning/dashboards/sever.yaml:ro
+      - ./infra/monitor/overview.json:/etc/sever/overview.json:ro
+  assistant:
+    image: ghcr.io/ggml-org/llama.cpp:server@sha256:717b514ae769fce39288dcc6eec8f19314d19e8339020881beae7fce03e6928e
+    profiles: [ai]
+    networks: [inference]
+    command: ["-m","/model.gguf","--host","0.0.0.0","--port","8080","-c","2048","-t","2","-np","2","--log-disable"]
+    volumes: ["./.local/assistant.gguf:/model.gguf:ro"]
+  vpn:
+    build: {context: ., dockerfile: infra/net.Dockerfile}
+    cap_add: [NET_ADMIN]
+    networks: [wan,edge,monitor,tomsk,novosibirsk,kemerovo]
+    volumes: ["./.local/server:/keys:ro"]
+    ports: ["${VPN_BIND:-127.0.0.1}:51828:51828/udp"]
+    environment: {GW_TOKEN: "${GW_TOKEN:?}"}
+    healthcheck:
+      test: ["CMD","test","-f","/tmp/up"]
+      interval: 2s
+      retries: 10
+  nginx:
+    image: nginx:stable
+    network_mode: service:vpn
+    depends_on:
+      vpn: {condition: service_healthy, restart: true}
+    volumes:
+      - ./infra/nginx.conf:/etc/nginx/nginx.conf:ro
+      - ./web/dist:/srv:ro
+      - ./.local/tls/server.crt:/tls/server.crt:ro
+      - ./.local/tls/server.key:/tls/server.key:ro
+networks:
+  wan: {}
+  tomsk: {internal: true}
+  novosibirsk: {internal: true}
+  kemerovo: {internal: true}
+  edge: {internal: true}
+  data: {internal: true}
+  vault: {internal: true}
+  monitor: {internal: true}
+  inference: {internal: true}
+volumes:
+  portaldata: {}
+  auditdata: {}
+  snapshots: {}
+  monitoring: {}

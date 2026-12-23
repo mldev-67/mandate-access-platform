@@ -1,0 +1,2390 @@
+import { Workspace } from './Workspace'
+import { Assistant } from './Assistant'
+import { Notify } from './Notify'
+import { Organization, Team, Transfer, Accounts, Database, UnitField, Grafana, VpnInvites } from './Administration'
+import { Audit } from './Audit'
+import { FnsPanel, FnsStatus } from './Fns'
+import React, { useEffect, useState, useRef, type ReactNode } from 'react'
+import { createRoot } from 'react-dom/client'
+import { BrowserRouter, useNavigate, useLocation, Link } from 'react-router'
+import { QueryClient, QueryClientProvider, useQuery } from '@tanstack/react-query'
+import '@fontsource-variable/manrope'
+import '@fontsource-variable/oswald'
+import { FontAwesomeIcon as I } from '@fortawesome/react-fontawesome'
+import {
+  faDatabase,
+  faUsersGear,
+  faPeopleGroup,
+  faSitemap,
+  faEnvelope,
+  faWandMagicSparkles,
+  faKey,
+  faUserGroup,
+  faFileSignature,
+  faStamp,
+  faShieldHalved,
+  faRightFromBracket,
+  faMoon,
+  faSun,
+  faBars,
+  faChevronRight,
+  faChevronLeft,
+  faSort,
+  faSortUp,
+  faSortDown,
+  faSliders,
+  faPlus,
+  faFolderOpen,
+  faClockRotateLeft,
+  faNetworkWired,
+  faLaptop,
+  faListCheck,
+  faTruck,
+  faHeadset,
+  faFileLines,
+  faSignature,
+  faAddressBook,
+  faBuilding,
+  faArrowUpRightFromSquare,
+  faLock,
+  faXmark,
+} from '@fortawesome/free-solid-svg-icons'
+import { Avatar, Badge, Modal, Empty, Panel, Item } from './ui'
+import {
+  type User,
+  type Data,
+  type Power,
+  type Person,
+  type Mandate,
+  type Seal,
+  type Paged,
+  roles,
+  date,
+  time,
+  status,
+  expiry,
+  employeeStatusLabel,
+  state,
+  requisitesLabel,
+  read,
+  api,
+  after,
+} from './model'
+import './style.css'
+import { DismissalDetails } from './Dismissal'
+import { CounterpartyNotices } from './Counterparties'
+import type { Dismissal, Field, Form } from './model'
+
+const tabs = {
+  structure: ['Структура компании', faSitemap],
+  workspace: ['Общение и файлы', faEnvelope],
+  assistant: ['Помощник', faWandMagicSparkles],
+  team: ['Моя команда', faPeopleGroup],
+  accounts: ['Учётные записи', faUsersGear],
+  database: ['База данных', faDatabase],
+  employees: ['Сотрудники', faUserGroup],
+  sign: ['На подпись', faSignature],
+  mandates: ['Заявки на МЧД', faFileSignature],
+  powers: ['Доверенности', faFileLines],
+  seals: ['Печати и штампы', faStamp],
+  control: ['Контроль ИБ', faShieldHalved],
+  cases: ['Увольнения', faFolderOpen],
+  devices: ['Устройства и VPN', faNetworkWired],
+  events: ['Журнал событий', faClockRotateLeft],
+  access: ['Доступы', faKey],
+  me: ['Мои полномочия', faAddressBook],
+  office: ['Документы', faFileLines],
+  shipment: ['Поставка', faTruck],
+  tickets: ['Поддержка', faHeadset],
+  equipment: ['Техника', faLaptop],
+  tasks: ['Задачи', faListCheck],
+} as const
+type Tab = keyof typeof tabs
+const basic: Tab[] = ['me', 'mandates', 'access', 'office', 'tickets', 'assistant']
+const navigation: Record<string, Tab[]> = {
+  sysadmin: ['accounts', 'devices'],
+  dba: ['database'],
+  manager: ['team', 'access', 'office'],
+  hr: ['employees', 'seals', 'cases', 'powers', 'tasks'],
+  director: ['sign', 'powers', 'access', 'tasks', 'shipment'],
+  security: ['control', 'access', 'devices', 'employees', 'powers', 'seals', 'cases', 'events'],
+  it: ['tickets', 'equipment'],
+  legal: ['mandates'],
+  employee: basic,
+  warehouse: [...basic, 'shipment'],
+  accountant: [...basic, 'shipment'],
+  receiver: [...basic, 'shipment'],
+  audit: ['events', 'powers', 'cases', 'seals'],
+}
+const rejection: Field = ['comment', 'Причина', 'textarea']
+const revisionNote: Field = ['comment', 'Что исправить', 'textarea']
+const scope: Field = ['scope', 'Формулировка полномочий', 'textarea']
+const until: Field = ['until', 'Действует по', 'date', after(90)]
+const client = new QueryClient({
+  defaultOptions: { queries: { retry: false, networkMode: 'always', refetchOnWindowFocus: true, gcTime: 0 } },
+})
+function Screen({ children }: { children: ReactNode }) {
+  return (
+    <div className="screen">
+      <div>
+        <Brand />
+        {children}
+      </div>
+    </div>
+  )
+}
+function SeverMark() {
+  return (
+    <svg
+      className="sever-mark"
+      viewBox="0 0 100 100"
+      width="38"
+      height="38"
+      fill="none"
+      aria-hidden="true"
+    >
+      <path
+        d="M52 24.5 A32 32 0 1 0 75.5 60.5"
+        stroke="currentColor"
+        strokeWidth="11.5"
+        strokeLinecap="butt"
+      />
+      <path
+        d="M37 64 L57.5 30.5 L92 9 L66.5 45 Z"
+        fill="currentColor"
+      />
+    </svg>
+  )
+}
+function Brand() {
+  return (
+    <div className="brand">
+      <SeverMark />
+      <span>Север</span>
+    </div>
+  )
+}
+function Main() {
+  const [locked, setLocked] = useState(!navigator.onLine)
+  const [generation, setGeneration] = useState(0)
+  const lock = React.useCallback(() => setLocked(true), [])
+  const oid = useLocation().pathname.split('/')[1]
+  const result = useQuery({
+    queryKey: ['session', generation],
+    queryFn: () => read<User>('me'),
+    enabled: !locked,
+    refetchInterval: (query) => (query.state.error && query.state.error.message !== '401' ? 1800 : 12000),
+  })
+  useEffect(() => {
+    const back = (event: PageTransitionEvent) => {
+      if (event.persisted) lock()
+    }
+    window.addEventListener('offline', lock)
+    window.addEventListener('pageshow', back)
+    return () => {
+      window.removeEventListener('offline', lock)
+      window.removeEventListener('pageshow', back)
+    }
+  }, [lock])
+  useEffect(() => {
+    if (!locked) return
+    const restart = () => {
+      if (!navigator.onLine) return
+      setGeneration((n) => n + 1)
+      setLocked(false)
+    }
+    const timer = setTimeout(restart, 1500)
+    window.addEventListener('online', restart)
+    return () => {
+      clearTimeout(timer)
+      window.removeEventListener('online', restart)
+    }
+  }, [locked])
+  if (locked) return <Lost />
+  if (result.isError)
+    return result.error.message === '401' ? (
+      <Screen>
+        <h1>Вход в портал</h1>
+        <p>Используйте рабочий логин, пароль и код из приложения для аутентификации.</p>
+        <a className="primary button" href="/auth/login">
+          <I icon={faLock} />
+          Войти через Север ID
+        </a>
+      </Screen>
+    ) : (
+      <Lost />
+    )
+  if (!result.data) return <Screen>Проверяем доступ…</Screen>
+  const user = result.data
+  const current = user.orgs.find((o) => o.id === oid) ?? user.orgs[0]
+  return current ? (
+    <Portal
+      key={[generation, user.login, current.id, current.role, current.person].join('/')}
+      user={user}
+      onLock={lock}
+    />
+  ) : (
+    <Screen>Нет действующих назначений</Screen>
+  )
+}
+function Lost() {
+  return (
+    <Screen>
+      <h1>Связь прервана</h1>
+      <p>
+        Данные скрыты. Проверьте корпоративный VPN. После восстановления связи мы проверим доступ заново. Если
+        вы отправили запрос, проверьте его результат перед повтором.
+      </p>
+      <button className="primary" onClick={() => location.reload()}>
+        Подключиться снова
+      </button>
+    </Screen>
+  )
+}
+function Portal({ user, onLock }: { user: User; onLock: () => void }) {
+  const commands = useRef(new AbortController())
+  useEffect(() => () => commands.current.abort(), [])
+  const loc = useLocation(),
+    navigate = useNavigate()
+  const [oid, target, arg] = loc.pathname.slice(1).split('/')
+  const org = user.orgs.find((o) => o.id === oid) ?? user.orgs[0]
+  const isLegalClient = org.access === 'legal_client'
+  const baseNav: Tab[] = isLegalClient
+    ? ['mandates']
+    : [...(navigation[org.role] ?? basic), 'structure', 'workspace']
+  const nav: Tab[] =
+    org.dataset === 'meridian' ? baseNav.filter((t) => t !== 'shipment') : baseNav
+  const tab =
+    nav.find((x) => x === target) ??
+    (location.hostname.startsWith('office.') && nav.includes('office') ? 'office' : nav[0])
+  const root = '/' + org.id + '/'
+  const link = (key: Tab, id?: string) => root + key + (id ? '/' + encodeURIComponent(id) : '')
+  const go = (key: Tab, id?: string) => navigate(link(key, id))
+  const back = () => (window.history.state?.idx ? navigate(-1) : navigate(arg ? link(tab) : link(nav[0])))
+  const prefix = 'orgs/' + org.id + '/'
+  const [dark, setDark] = useState(() => localStorage.getItem('theme') === 'dark')
+  const [open, setOpen] = useState(false)
+  const [form, setForm] = useState<Form>()
+  const [error, setError] = useState('')
+  const [notice, setNotice] = useState('')
+  const [busy, setBusy] = useState(false)
+  const [leaving, setLeaving] = useState(false)
+  const [anchor, setAnchor] = useState<DOMRect>()
+  const [doc, setDoc] = useState<{ title: string; text: string; resource: string; approved?: boolean }>()
+  const [filter, setFilter] = useState(false),
+    [search, setSearch] = useState(''),
+    [only, setOnly] = useState('all'),
+    [deptFilter, setDeptFilter] = useState(''),
+    [cityFilter, setCityFilter] = useState(''),
+    [page, setPage] = useState(1),
+    [pageSize, setPageSize] = useState(25)
+  const [sort, setSort] = useState({ i: 0, dir: 1 })
+  const [stamp, setStamp] = useState<Seal>()
+  const [stepUpNeeded, setStepUpNeeded] = useState(false)
+  const [report, setReport] = useState<{ report: Record<string, unknown>; sha256: string }>()
+  const pending = useRef(new Map<string, string>())
+  const result = useQuery({
+    queryKey: ['view', user.login, org.id],
+    queryFn: () => read<Data>(prefix + 'dashboard'),
+    refetchInterval: 1800,
+    refetchIntervalInBackground: true,
+  })
+  const isLarge = !!result.data?.isLargeOrg
+  const serverSortKeys = ['name', 'number', 'city', 'cert', 'state'] as const
+  const pagedQuery = useQuery({
+    queryKey: [
+      'employees-page',
+      user.login,
+      org.id,
+      page,
+      pageSize,
+      sort.i,
+      sort.dir,
+      only,
+      deptFilter,
+      cityFilter,
+      search.trim(),
+    ],
+    enabled: isLarge && tab === 'employees' && !leaving && !result.isError,
+    queryFn: () => {
+      const qs = new URLSearchParams({
+        paged: '1',
+        page: String(page),
+        pageSize: String(pageSize),
+        sort: serverSortKeys[sort.i] ?? 'name',
+        dir: sort.dir < 0 ? 'desc' : 'asc',
+        state: only,
+      })
+      if (deptFilter) qs.set('dept', deptFilter)
+      if (cityFilter) qs.set('city', cityFilter)
+      if (search.trim()) qs.set('q', search.trim())
+      return read<Paged<Person>>(prefix + 'employees?' + qs)
+    },
+    staleTime: 1000,
+  })
+  const employeeArg = tab === 'employees' && arg ? decodeSafe(arg) : ''
+  const cardQuery = useQuery({
+    queryKey: ['employee-card', user.login, org.id, employeeArg],
+    enabled: isLarge && !!employeeArg && !leaving && !result.isError,
+    queryFn: () => read<Person>(prefix + 'employees/' + encodeURIComponent(employeeArg)),
+  })
+  useEffect(() => {
+    setOpen(false)
+    setForm(undefined)
+    setError('')
+    setDoc(undefined)
+    setStamp(undefined)
+    window.scrollTo(0, 0)
+  }, [loc.pathname])
+  useEffect(() => {
+    setSearch('')
+    setOnly('all')
+    setDeptFilter('')
+    setCityFilter('')
+    setPage(1)
+  }, [org.id])
+  useEffect(() => {
+    if (!open) return
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setOpen(false)
+    }
+    window.addEventListener('keydown', onKey)
+    return () => window.removeEventListener('keydown', onKey)
+  }, [open])
+  useEffect(() => {
+    document.documentElement.dataset.theme = dark ? 'dark' : 'light'
+    localStorage.setItem('theme', dark ? 'dark' : 'light')
+  }, [dark])
+  useEffect(() => {
+    if (!notice) return
+    const t = setTimeout(() => setNotice(''), 4200)
+    return () => clearTimeout(t)
+  }, [notice])
+  // A suspended background tab can resume after the last confirmed access has expired.
+  useEffect(() => {
+    if (leaving) return
+    if (result.isError) {
+      onLock()
+      return
+    }
+    if (!result.dataUpdatedAt) return
+    const deadline = result.dataUpdatedAt + 4700
+    const check = () => {
+      if (Date.now() >= deadline) onLock()
+    }
+    const timer = setTimeout(onLock, Math.max(0, deadline - Date.now()))
+    document.addEventListener('visibilitychange', check)
+    window.addEventListener('focus', check)
+    return () => {
+      clearTimeout(timer)
+      document.removeEventListener('visibilitychange', check)
+      window.removeEventListener('focus', check)
+    }
+  }, [leaving, result.dataUpdatedAt, result.isError, onLock])
+  if (leaving) return <Screen>Завершаем сеанс…</Screen>
+  if (result.isError) return <Lost />
+  if (!result.data) return <Screen>Загружаем данные…</Screen>
+  const d = result.data
+  const { role, person } = org
+  const signingIssue =
+    d.fnsMode === 'online'
+      ? ''
+      : d.fnsMode === 'offline'
+        ? 'Подписание временно заблокировано. Нет связи с ФНС.'
+        : d.fnsMode === 'lost'
+          ? 'Подписание временно заблокировано. ФНС не подтвердила статус.'
+          : 'Подписание временно заблокировано. Статус ФНС неизвестен.'
+  const isHr = role === 'hr',
+    director = role === 'director',
+    security = role === 'security',
+    support = role === 'it',
+    legal = role === 'legal'
+  const name = (id?: string | null) =>
+    [...d.employees, ...d.people].find((x) => x.id === id)?.name ?? id ?? 'Не назначен'
+  const self = d.employees.find((x) => x.id === person)
+  if (!self) return <Lost />
+  const selected =
+    tab === 'employees' && employeeArg
+      ? isLarge
+        ? (cardQuery.data ??
+            pagedQuery.data?.items.find((x) => x.id === employeeArg) ??
+            d.employees.find((x) => x.id === employeeArg))
+        : d.employees.find((x) => x.id === employeeArg)
+      : undefined
+  const employeeLoading = tab === 'employees' && isLarge && !!employeeArg && cardQuery.isLoading && !selected
+  const confirm = (f: Form) => {
+    setError('')
+    setForm(f)
+  }
+  async function send(path: string, body: object = {}, version?: number) {
+    if (busy || commands.current.signal.aborted) return false
+    setBusy(true)
+    if (path === 'logout') setLeaving(true)
+    setError('')
+    const tag = prefix + path + JSON.stringify(body)
+    const key = pending.current.get(tag) ?? crypto.randomUUID()
+    pending.current.set(tag, key)
+    try {
+      const r = await fetch(api + (path === 'logout' ? path : prefix + path), {
+        method: 'POST',
+        signal: AbortSignal.any([commands.current.signal, AbortSignal.timeout(6000)]),
+        headers: {
+          'Content-Type': 'application/json',
+          'X-CSRF-Token': user.csrf,
+          'Idempotency-Key': key,
+          ...(version ? { 'If-Match': String(version) } : {}),
+        },
+        body: JSON.stringify(body),
+      })
+      const val = await r.json()
+      if (commands.current.signal.aborted) return false
+      if (r.status < 500) pending.current.delete(tag)
+      if (!r.ok) {
+        if (path === 'logout') setLeaving(false)
+        if (r.status === 428) setStepUpNeeded(true)
+        setError(val.message || 'Запрос отклонён')
+        if (r.status === 503 && path.endsWith('/sign')) await result.refetch()
+        return false
+      }
+      if (path === 'logout') {
+        client.clear()
+        location.replace(val.url)
+        return true
+      }
+      setForm(undefined)
+      setDoc(undefined)
+      setNotice(
+        path.startsWith('powers/') && path.endsWith('/revoke')
+          ? 'Подпись заблокирована. Ожидается подтверждение отзыва.'
+          : path.endsWith('/sign') && path.startsWith('powers/')
+            ? 'Подписано. Ожидается подтверждение регистрации.'
+            : val.message + (val.login ? ' · Логин ' + val.login : ''),
+      )
+      await result.refetch()
+      if (!commands.current.signal.aborted && path.endsWith('/dismiss')) go('cases')
+      return true
+    } catch {
+      if (path === 'logout') setLeaving(false)
+      setError('Нет ответа. Проверьте VPN и состояние операции перед повтором.')
+      return false
+    } finally {
+      setBusy(false)
+    }
+  }
+  async function resource(id: string) {
+    try {
+      setDoc({
+        ...(await read<{ title: string; text: string; approved?: boolean }>(prefix + 'resources/' + id)),
+        resource: id,
+      })
+    } catch (e) {
+      setError(String(e).includes('503') ? 'Офис недоступен' : 'Нет права на чтение')
+    }
+  }
+  const home = nav[0]
+  const title = (k: Tab) => (k === 'mandates' && nav.includes('me') ? 'Заявка на МЧД' : tabs[k][0])
+  const entry = (id: string) =>
+    d.powers
+      .filter((p) => p.person === id)
+      .sort(
+        (a, b) =>
+          Number(['revoked', 'cancelled'].includes(a.status)) -
+          Number(['revoked', 'cancelled'].includes(b.status)),
+      )[0]
+  const seals = (id: string) => d.seals.filter((s) => s.person === id)
+  const employees = isLarge
+    ? (pagedQuery.data?.items ?? [])
+    : d.employees.filter(
+        (e) =>
+          (only === 'all' ||
+            (only === 'suspended'
+              ? e.active && e.status === 'suspended'
+              : only === 'active'
+                ? e.active && e.status !== 'suspended'
+                : !e.active)) &&
+          ([e.name, e.job, e.number].some((t) => t.toLowerCase().includes(search.trim().toLowerCase())) ||
+            (!!search && e.inn === search)),
+      )
+  const totalEmployees = isLarge ? (pagedQuery.data?.total ?? d.employeeTotal ?? 0) : d.employees.length
+  const totalPages = Math.max(1, Math.ceil(totalEmployees / pageSize))
+  const columns = isLarge
+    ? ['Сотрудник', 'Табельный номер', 'Город', 'Личная ЭП', 'Состояние']
+    : ['Сотрудник', 'Табельный номер', 'Личная ЭП', 'МЧД', 'Печать']
+  const values = (e: Person) =>
+    isLarge
+      ? [e.name, e.number, e.city || '—', expiry(e.cert), employeeStatusLabel(e)]
+      : [
+          e.name,
+          e.number,
+          expiry(e.cert),
+          e.active ? (e.status === 'suspended' ? 'Приостановлен' : state(entry(e.id))) : 'Заблокировано',
+          seals(e.id)
+            .map((s) => s.id)
+            .join(', ') || 'Нет',
+        ]
+  if (!isLarge) {
+    employees.sort(
+      (a, b) => sort.dir * values(a)[sort.i].localeCompare(values(b)[sort.i], 'ru', { numeric: true }),
+    )
+  }
+  const activeFilterCount = [search.trim(), only !== 'all' ? only : '', deptFilter, cityFilter].filter(
+    Boolean,
+  ).length
+  const newEmployee = () =>
+    confirm({
+      title: 'Принять сотрудника',
+      submit: 'Создать карточку',
+      path: 'employees',
+      help:
+        org.dataset === 'meridian'
+          ? 'Работодатель — ' +
+            org.title +
+            '. Учётная запись и профиль VPN не создаются автоматически.'
+          : 'Работодатель — ' + org.title + '. ИТ выдаст сотруднику учётные данные и профиль VPN.',
+      fields: [
+        ['name', 'ФИО'],
+        ['number', 'Табельный номер'],
+        ['job', 'Должность'],
+        ['dept', 'Подразделение', 'dept'],
+        ...(org.dataset === 'meridian'
+          ? ([['city', 'Город работы']] as Field[])
+          : ([
+              ['inn', 'ИНН · 12 цифр'],
+              ['snils', 'СНИЛС · 11 цифр'],
+            ] as Field[])),
+      ],
+    })
+  const newMandate = (m?: Mandate, requestedScope = 'Договоры поставки') => {
+    const firstTemplate = d.mandateTemplates?.[0]
+    confirm({
+      title: m ? 'Исправить заявку' : 'Заявка на МЧД',
+      path: m ? 'mandates/' + m.id + '/resubmit' : 'mandates',
+      submit: 'Отправить юристу',
+      help: 'Выберите типовой шаблон или заполните вручную. Заявку проверит юрист, затем подпишет директор доверителя.',
+      fields: [
+        ...(m || !d.mandateTemplates?.length ? [] : ([['template', 'Шаблон полномочий', 'template']] as Field[])),
+        ['scope', scope[1], 'textarea', m?.scope ?? firstTemplate?.scope ?? requestedScope],
+        ['exclusions', 'Ограничения (исключения)', 'textarea', m?.exclusions ?? firstTemplate?.exclusions ?? ''],
+        ['reason', 'Для чего нужна доверенность', 'textarea', m?.reason],
+        ['until', until[1], 'date', m?.until_date ?? after(firstTemplate?.days ?? 90)],
+      ],
+    })
+  }
+  function registry() {
+    const depts = d.facets?.depts ?? []
+    const cities = d.facets?.cities ?? []
+    return (
+      <>
+        <div className="bar tools">
+          <span>
+            {isLarge
+              ? `Показано ${employees.length} из ${totalEmployees} · Штаб-квартира: ${org.hq || org.city}`
+              : `${employees.length} из ${d.employees.length} · ${org.city}`}
+          </span>
+          <div className="actions">
+            <button aria-expanded={filter} onClick={() => setFilter(!filter)}>
+              <I icon={faSliders} />
+              Фильтры{activeFilterCount ? ' · ' + activeFilterCount : ''}
+            </button>
+            {isHr && (
+              <button className="primary" onClick={newEmployee}>
+                <I icon={faPlus} />
+                Принять сотрудника
+              </button>
+            )}
+          </div>
+        </div>
+        {filter && (
+          <div className="filters">
+            <input
+              aria-label="Поиск"
+              value={search}
+              onChange={(e) => {
+                setSearch(e.target.value)
+                setPage(1)
+              }}
+              placeholder={
+                org.dataset === 'meridian' ? 'ФИО, должность или табельный номер' : 'ФИО, табельный номер или ИНН'
+              }
+            />
+            {isLarge && depts.length > 0 && (
+              <select
+                aria-label="Подразделение"
+                value={deptFilter}
+                onChange={(e) => {
+                  setDeptFilter(e.target.value)
+                  setPage(1)
+                }}
+              >
+                <option value="">Все подразделения</option>
+                {depts.map((dept) => (
+                  <option key={dept} value={dept}>
+                    {dept}
+                  </option>
+                ))}
+              </select>
+            )}
+            {isLarge && cities.length > 0 && (
+              <select
+                aria-label="Город"
+                value={cityFilter}
+                onChange={(e) => {
+                  setCityFilter(e.target.value)
+                  setPage(1)
+                }}
+              >
+                <option value="">Все города</option>
+                {cities.map((c) => (
+                  <option key={c} value={c}>
+                    {c}
+                  </option>
+                ))}
+              </select>
+            )}
+            <select
+              aria-label="Состояние"
+              value={only}
+              onChange={(e) => {
+                setOnly(e.target.value)
+                setPage(1)
+              }}
+            >
+              <option value="all">Все сотрудники</option>
+              <option value="active">В штате</option>
+              <option value="suspended">Приостановлены</option>
+              <option value="fired">Уволены</option>
+            </select>
+            <button
+              onClick={() => {
+                setSearch('')
+                setOnly('all')
+                setDeptFilter('')
+                setCityFilter('')
+                setPage(1)
+              }}
+            >
+              Сбросить
+            </button>
+          </div>
+        )}
+        <section className="panel registry">
+          <div className="grid head">
+            {columns.map((col, i) => (
+              <button
+                key={col}
+                className={sort.i === i ? 'sorted' : ''}
+                aria-label={'Сортировка · ' + col}
+                onClick={() => {
+                  setSort({ i, dir: sort.i === i ? -sort.dir : 1 })
+                  setPage(1)
+                }}
+              >
+                {col} <I icon={sort.i === i ? (sort.dir > 0 ? faSortUp : faSortDown) : faSort} />
+              </button>
+            ))}
+          </div>
+          {isLarge && pagedQuery.isLoading && <Empty>Загружаем список…</Empty>}
+          {employees.map((e) => (
+            <button
+              key={e.id}
+              className={'grid row ' + (e.active ? '' : 'fired')}
+              onClick={(event) => {
+                setAnchor(event.currentTarget.querySelector('.avatar')?.getBoundingClientRect())
+                go('employees', e.id)
+              }}
+            >
+              <span className="who">
+                <Avatar name={e.name} />
+                <span>
+                  <b>{e.name}</b>
+                  <small>{e.active ? e.job : 'Вне штата'}</small>
+                </span>
+              </span>
+              <span>{e.number}</span>
+              {isLarge ? (
+                <>
+                  <span>{e.city || '—'}</span>
+                  <span data-label="ЭП">
+                    <Badge>{expiry(e.cert)}</Badge>
+                  </span>
+                  <span>
+                    <Badge>{employeeStatusLabel(e)}</Badge>
+                  </span>
+                </>
+              ) : (
+                <>
+                  <span data-label="ЭП">
+                    <Badge>{expiry(e.cert)}</Badge>
+                  </span>
+                  <span data-label="МЧД">
+                    <Badge>{values(e)[3]}</Badge>
+                  </span>
+                  <span>{values(e)[4]}</span>
+                </>
+              )}
+              <I icon={faChevronRight} />
+            </button>
+          ))}
+          {!(isLarge && pagedQuery.isLoading) && !employees.length && (
+            <Empty>По заданным условиям сотрудников нет</Empty>
+          )}
+        </section>
+        {isLarge && (
+          <div className="bar tools">
+            <span>
+              Страница {page} из {totalPages} · Всего {totalEmployees}
+            </span>
+            <div className="actions">
+              <select
+                aria-label="Записей на странице"
+                value={pageSize}
+                onChange={(e) => {
+                  setPageSize(Number(e.target.value))
+                  setPage(1)
+                }}
+              >
+                <option value={25}>25 на странице</option>
+                <option value={50}>50 на странице</option>
+                <option value={100}>100 на странице</option>
+              </select>
+              <button disabled={page <= 1} onClick={() => setPage((p) => Math.max(1, p - 1))}>
+                Назад
+              </button>
+              <button
+                disabled={page >= totalPages}
+                onClick={() => setPage((p) => Math.min(totalPages, p + 1))}
+              >
+                Далее
+              </button>
+            </div>
+          </div>
+        )}
+      </>
+    )
+  }
+  function powerDetails(p: Power | Mandate, request?: Mandate) {
+    const holder = d.people.find((e) => e.id === p.person) ?? d.employees.find((e) => e.id === p.person)
+    const isDocument = 'version' in p
+    return (
+      <>
+        <Item title={name(p.person)} text={[holder?.job, holder?.dept].filter(Boolean).join(' · ')}>
+          <Badge>{isDocument ? state(p) : (status[p.status] ?? 'На проверке')}</Badge>
+        </Item>
+        <div className="facts">
+          <div>
+            <small>Компания</small>
+            <b>{org.title}</b>
+          </div>
+          <div>
+            <small>Действует по</small>
+            <b>{date(p.until_date)}</b>
+          </div>
+          {isDocument ? (
+            <div>
+              <small>Номер доверенности</small>
+              <b>{p.id}</b>
+            </div>
+          ) : (
+            <div>
+              <small>Дата заявки</small>
+              <b>{date(p.created)}</b>
+            </div>
+          )}
+        </div>
+        <div>
+          <small>Полномочия</small>
+          <p>
+            <b>{p.scope}</b>
+          </p>
+        </div>
+        {request && (
+          <div>
+            <small>Основание</small>
+            <p>{request.reason}</p>
+          </div>
+        )}
+        {request?.exclusions && (
+          <div>
+            <small>Ограничения</small>
+            <p>{request.exclusions}</p>
+          </div>
+        )}
+        {request?.counsel_dept && (
+          <div>
+            <small>Правовой отдел</small>
+            <p>{request.counsel_dept}</p>
+          </div>
+        )}
+      </>
+    )
+  }
+  function power(p: Power) {
+    const blocked = d.employees.find((e) => e.id === p.person)?.active === false
+    const needsNew =
+      p.person === person &&
+      p.status === 'revoked' &&
+      nav.includes('me') &&
+      !d.powers.some(
+        (x) =>
+          x.person === person &&
+          x.scope === p.scope &&
+          x.id !== p.id &&
+          !['revoked', 'cancelled'].includes(x.status) &&
+          x.until_date >= after(0),
+      ) &&
+      !d.mandates.some(
+        (x) => x.person === person && x.scope === p.scope && ['legal', 'returned'].includes(x.stage),
+      )
+    const path = 'powers/' + p.id + '/'
+    const request = d.mandates.find((m) => m.power === p.id)
+    return (
+      <div key={p.id} className="block">
+        {powerDetails(p, request)}
+        {blocked && <Badge>Заблокировано</Badge>}
+        {p.status === 'revoked' && p.person === person && (
+          <p>
+            Доверенность отозвана. Чтобы снова получить эти полномочия, подайте новую заявку. Юрист проверит
+            её заново и передаст новый документ директору на подпись.
+          </p>
+        )}
+        {p.status === 'cancelled' && p.receipt && (
+          <p>
+            <b>Что исправить</b> · {p.receipt}
+          </p>
+        )}
+        <FnsStatus power={p} />
+        {director && p.status === 'draft' && signingIssue && (
+          <p className="alert" role="status">
+            {signingIssue}
+          </p>
+        )}
+        <div className="actions">
+          {needsNew && (
+            <button className="primary" onClick={() => newMandate(undefined, p.scope)}>
+              Подать новую заявку
+            </button>
+          )}
+          {director && p.status === 'draft' && !blocked && (
+            <>
+              <button
+                onClick={() =>
+                  confirm({
+                    title: 'Вернуть доверенность на доработку',
+                    help: name(p.person) + ' · ' + org.title + ' · ' + p.scope,
+                    path: path + 'reject',
+                    fields: [revisionNote],
+                    submit: 'Вернуть сотруднику',
+                    version: p.version,
+                  })
+                }
+              >
+                Вернуть на доработку
+              </button>
+              <button
+                disabled={busy || !!signingIssue}
+                className="primary"
+                onClick={() => send(path + 'sign', {}, p.version)}
+              >
+                Подписать
+              </button>
+            </>
+          )}
+          {director && p.status === 'active' && (
+            <button
+              className="danger"
+              onClick={() =>
+                confirm({
+                  title: 'Отозвать ' + p.id + '?',
+                  submit: 'Подтвердить отзыв',
+                  path: path + 'revoke',
+                  fields: [],
+                  version: p.version,
+                  danger: true,
+                  help: 'Подпись по этой доверенности заблокируется сразу. Для завершения отзыва нужно подтверждение ФНС.',
+                })
+              }
+            >
+              Отозвать
+            </button>
+          )}
+        </div>
+      </div>
+    )
+  }
+  function seal(s: Seal) {
+    const blocked = !!s.person && !d.employees.find((e) => e.id === s.person)?.active
+    const path = 'seals/' + s.id + '/'
+    return (
+      <Item key={s.id} title={s.id + ' · ' + s.label} text={name(s.person)}>
+        <Badge>{s.lost ? 'Утрата' : blocked ? 'Заблокировано' : s.person ? 'Выдана' : 'Свободна'}</Badge>
+        <button onClick={() => setStamp(s)}>Оттиск и акты</button>
+        {isHr &&
+          (s.person ? (
+            <>
+              <button
+                onClick={() =>
+                  confirm({
+                    title: 'Принять ' + s.id,
+                    submit: 'Зарегистрировать акт',
+                    path: path + 'receive',
+                    fields: [],
+                    help: 'Сверьте номер и оттиск. Подтвердите, что печать вернули в отдел кадров.',
+                  })
+                }
+              >
+                Принять
+              </button>
+              {!s.lost && (
+                <button
+                  className="danger"
+                  onClick={() =>
+                    confirm({
+                      title: 'Зафиксировать утрату?',
+                      submit: 'Подтвердить',
+                      path: path + 'lost',
+                      fields: [],
+                      danger: true,
+                    })
+                  }
+                >
+                  Утрата
+                </button>
+              )}
+            </>
+          ) : (
+            <button
+              onClick={() =>
+                confirm({
+                  title: 'Выдать ' + s.id,
+                  submit: 'Выдать',
+                  path: path + 'assign',
+                  fields: [['person', 'Сотрудник', 'person']],
+                })
+              }
+            >
+              Выдать
+            </button>
+          ))}
+      </Item>
+    )
+  }
+  function card(e: Person) {
+    return (
+      <>
+        <Panel>
+          <div className="who hero">
+            <Avatar name={e.name} />
+            <div>
+              <h2>{e.name}</h2>
+              <small>
+                {e.job} · {e.dept}
+              </small>
+            </div>
+            <Badge>{employeeStatusLabel(e)}</Badge>
+          </div>
+          {e.status === 'suspended' && (
+            <div className="alert">
+              <b>Временная приостановка</b>
+              {e.leaveReason ? ' · ' + e.leaveReason : ''}
+              {e.leaveUntil ? ' · ориентировочно до ' + date(e.leaveUntil) : ''}
+              . Право подписи и доступ в портал заморожены, личный сертификат ЭП не отзывается.
+            </div>
+          )}
+          <div className="facts">
+            {[
+              ['Компания', org.title],
+              ['Табельный номер', e.number],
+              ...(e.city ? [['Город работы', e.city]] : []),
+              ...(e.managerName
+                ? [['Руководитель', [e.managerName, e.managerNumber].filter(Boolean).join(' · ')]]
+                : []),
+              ['ИНН', requisitesLabel(e, 'inn')],
+              ['СНИЛС', requisitesLabel(e, 'snils')],
+            ].map(([k, v]) => (
+              <div key={k}>
+                <small>{k}</small>
+                <b>{v}</b>
+              </div>
+            ))}
+          </div>
+          <Item
+            title="Личная электронная подпись"
+            text={e.cert ? 'Сертификат действует по ' + date(e.cert) : 'Сертификат не внесён'}
+          >
+            <Badge>{expiry(e.cert)}</Badge>
+            {isHr && e.active && (
+              <button
+                onClick={() =>
+                  confirm({
+                    title: 'Учесть сертификат',
+                    path: 'employees/' + e.id + '/certificate',
+                    fields: [until],
+                    submit: 'Сохранить',
+                  })
+                }
+              >
+                Учесть ЭП
+              </button>
+            )}
+          </Item>
+        </Panel>
+        {e.active && d.cases.some((c) => c.person === e.id && c.correctionStatus === 'approved') && (
+          <Panel title="Кадровая запись исправлена">
+            <p>
+              При исправлении восстановлена базовая роль сотрудника. Для доступа к рабочим системам требуется
+              отдельное согласование. Отозванные ключи VPN и доверенности не действуют.
+            </p>
+            {e.id === person && nav.includes('access') && (
+              <div className="actions">
+                <button onClick={() => go('access')}>Перейти к доступам</button>
+              </div>
+            )}
+          </Panel>
+        )}
+        {rights(e)}
+        <Panel title="Машиночитаемые доверенности">
+          {d.powers.filter((p) => p.person === e.id).map(power)}
+          {!entry(e.id) && <Empty>Доверенностей нет</Empty>}
+        </Panel>
+        {(seals(e.id).length > 0 || ['hr', 'security', 'audit'].includes(role)) && (
+          <Panel title="Печати и штампы">
+            {seals(e.id).map(seal)}
+            {!seals(e.id).length && <Empty>Нет закреплённых печатей</Empty>}
+          </Panel>
+        )}
+        {isHr && e.active && !e.fired && e.id !== person && (
+          <div className="actions">
+            {e.status === 'suspended' ? (
+              <button
+                className="primary"
+                onClick={() =>
+                  confirm({
+                    title: 'Вернуть сотрудника в штат',
+                    employee: e,
+                    help: 'Сотрудник вернётся в активный штат. Ранее снятое право подписи автоматически не восстанавливается.',
+                    submit: 'Вернуть в штат',
+                    fields: [],
+                    path: 'employees/' + e.id + '/resume',
+                  })
+                }
+              >
+                Вернуть в штат
+              </button>
+            ) : (
+              <>
+                <Transfer data={d} employee={e} confirm={confirm} />
+                <button
+                  onClick={() =>
+                    confirm({
+                      title: 'Приостановить (декрет / отпуск)',
+                      employee: e,
+                      help: 'Временно заморозит доступ в портал и право подписи без увольнения и без отзыва личной ЭП.',
+                      submit: 'Приостановить доступ',
+                      fields: [
+                        ['confirmNumber', 'Введите табельный номер сотрудника'],
+                        ['reason', 'Причина (например, декретный отпуск)', 'textarea'],
+                        ['until', 'Ориентировочно до даты (необязательно)', 'date'],
+                      ],
+                      path: 'employees/' + e.id + '/suspend',
+                    })
+                  }
+                >
+                  Приостановить
+                </button>
+              </>
+            )}
+            <button
+              className="danger"
+              onClick={() =>
+                confirm({
+                  title: 'Уволить сотрудника',
+                  employee: e,
+                  help: 'Сверьте сотрудника с приказом. В момент увольнения закроются корпоративные доступы и использование печатей. Личный сертификат останется действующим.',
+                  submit: 'Подтвердить увольнение',
+                  fields: [
+                    ['confirmNumber', 'Введите табельный номер из приказа'],
+                    ['orderNo', 'Номер приказа'],
+                    ['reasonCode', 'Основание'],
+                    ['effectiveAt', 'Время увольнения · оставьте пустым для немедленного', 'datetime-local'],
+                  ],
+                  path: 'employments/' + e.id + '/dismiss',
+                  danger: true,
+                  version: e.version,
+                })
+              }
+            >
+              Уволить сотрудника
+            </button>
+          </div>
+        )}
+      </>
+    )
+  }
+  function validGrant(e: Person, resource: string) {
+    return d.requests.some(
+      (r) =>
+        r.person === e.id && r.resource === resource && r.status === 'granted' && r.until_date >= after(0),
+    )
+  }
+  function signing(e: Person) {
+    const canSign = e.active && e.canSign
+    const hasCert = !!e.cert && e.cert >= after(0)
+    const hasPower = d.powers.some(
+      (p) =>
+        p.person === e.id &&
+        p.status === 'active' &&
+        p.scope === 'Договоры поставки' &&
+        p.until_date >= after(0),
+    )
+    const missing = [
+      !canSign && 'право подписи',
+      !hasCert && 'действующая ЭП',
+      !hasPower && 'МЧД на договоры поставки',
+    ]
+      .filter(Boolean)
+      .join(', ')
+    return { canSign, hasCert, hasPower, missing, ready: !signingIssue && e.readyToSign === true }
+  }
+  function rights(e: Person) {
+    const { canSign, ready, missing } = signing(e)
+    return (
+      <Panel title="Полномочия в ELMA">
+        <Item title="Право подписи в системе" text="Договоры поставки">
+          <Badge>{canSign ? 'Выдано' : 'Нет'}</Badge>
+        </Item>
+        <Item
+          title="Подписание договора"
+          text={
+            !e.active
+              ? 'Сотрудник уволен'
+              : ready
+                ? 'ЭП, МЧД и право подписи действуют'
+                : signingIssue || (missing ? 'Требуется ' + missing : 'Дождитесь проверки полномочий')
+          }
+        >
+          <Badge>{!e.active ? 'Заблокировано' : ready ? 'Разрешено' : 'Недоступно'}</Badge>
+        </Item>
+        <Item title="Согласование документов" text="Заявка на закупку">
+          <Badge>{!e.active ? 'Заблокировано' : e.canApprove ? 'Разрешено' : 'Нет'}</Badge>
+        </Item>
+      </Panel>
+    )
+  }
+  const awaiting = (m: Mandate) =>
+    (legal && m.stage === 'legal') || (m.person === person && m.stage === 'returned')
+  const mandates = d.mandates.slice().sort((a, b) => Number(awaiting(b)) - Number(awaiting(a)))
+  const signingQueue = d.powers.filter(
+    (p) =>
+      ['draft', 'registering', 'revoking'].includes(p.status) ||
+      d.tasks.some((t) => t.object === p.id && !t.closed),
+  )
+  function mandate(m: Mandate) {
+    const path = 'mandates/' + m.id + '/'
+    const body = { revision: m.revision }
+    const power = d.powers.find((p) => p.id === m.power)
+    const index = (
+      {
+        legal: 0,
+        draft: 1,
+        registering: 2,
+        active: 3,
+        revoking: 2,
+        revoked: 3,
+      } as Record<string, number>
+    )[m.status]
+    return (
+      <div className="block" key={m.id}>
+        {powerDetails(m, m)}
+        {index != null && (
+          <ol className="steps">
+            {['Юрист', 'Директор', 'ФНС'].map((step, i) => (
+              <li
+                className={index > i ? 'done' : i === index ? 'current' : ''}
+                aria-current={index === i ? 'step' : undefined}
+                key={step}
+              >
+                {step}
+              </li>
+            ))}
+          </ol>
+        )}
+        {power && <FnsStatus power={power} />}
+        {legal && m.stage === 'legal' && (
+          <form
+            key={m.id + '-' + m.revision}
+            className="stack"
+            onSubmit={(e) => {
+              e.preventDefault()
+              const scope = String(new FormData(e.currentTarget).get('scope') ?? '')
+                .trim()
+                .replace(/[\r\n\t]+/g, ' ')
+              if (!scope) {
+                setError('Проверьте формулировку полномочий')
+                return
+              }
+              void send(path + 'approve', { ...body, scope })
+            }}
+          >
+            <label>
+              Согласованная формулировка
+              <textarea name="scope" required maxLength={240} defaultValue={m.scope} />
+            </label>
+            <div className="actions">
+              <button
+                type="button"
+                onClick={() =>
+                  confirm({
+                    title: 'Вернуть на доработку',
+                    help: name(m.person) + ' · ' + org.title + ' · ' + m.scope,
+                    submit: 'Вернуть сотруднику',
+                    path: path + 'return',
+                    fields: [revisionNote],
+                    body,
+                  })
+                }
+              >
+                Вернуть на доработку
+              </button>
+              <button type="submit" className="primary" disabled={busy}>
+                Одобрить и передать на подпись
+              </button>
+            </div>
+          </form>
+        )}
+        {m.note && ['returned', 'cancelled'].includes(m.status) && (
+          <p>
+            <b>Что исправить</b> · {m.note}
+          </p>
+        )}
+        <div className="actions">
+          {m.person === person && m.stage === 'returned' && (
+            <button className="primary" onClick={() => newMandate(m)}>
+              Исправить заявку
+            </button>
+          )}
+          {m.power && (director || m.person === person) && (
+            <button onClick={() => go(director ? 'powers' : 'me', m.power!)}>
+              {m.power} <I icon={faChevronRight} />
+            </button>
+          )}
+        </div>
+      </div>
+    )
+  }
+  function tasks(items: Data['tasks']) {
+    return items.map((t) => {
+      const p = t.kind === 'revoke' ? d.powers.find((a) => a.id === t.object) : null
+      const s = t.kind === 'receive' ? d.seals.find((a) => a.id === t.object) : null
+      const label =
+        t.kind === 'revoke'
+          ? 'Отозвать МЧД'
+          : t.kind === 'receive'
+            ? 'Принять печать'
+            : t.kind === 'notify_counterparty'
+              ? 'Уведомить контрагентов (ст. 189 ГК)'
+              : t.kind === 'revoke_automation'
+                ? 'Отключить RPA / API-ключи'
+                : 'Принять технику'
+      const owner =
+        p
+          ? 'Директор'
+          : s
+            ? 'Отдел кадров'
+            : t.kind === 'notify_counterparty'
+              ? 'Юристы'
+              : t.kind === 'revoke_automation'
+                ? 'ИТ / ИБ'
+                : 'Поддержка'
+      return (
+        <Item
+          key={t.id}
+          title={label + ' · ' + t.object}
+          text={name(t.person) + ' · ' + owner + (t.closed ? ' · ' + time(t.closed) : '')}
+        >
+          <Badge>
+            {t.closed ? 'Закрыта' : p?.status === 'revoking' ? 'Отзыв не подтверждён' : 'Ожидает'}
+          </Badge>
+          {!t.closed && director && p && <button onClick={() => go('powers', p.id)}>К документу</button>}
+          {!t.closed && isHr && s && <button onClick={() => go('seals', s.id)}>К печати</button>}
+          {!t.closed &&
+            t.kind === 'revoke_automation' &&
+            (security || role === 'sysadmin' || role === 'it') && (
+              <button
+                onClick={() =>
+                  confirm({
+                    title: 'Подтвердить отключение RPA и API-ключей',
+                    help: 'Проверьте, что роботы, интеграции ЭДО и API-токены от имени сотрудника остановлены.',
+                    path: 'tasks/' + t.id + '/complete-rpa',
+                    fields: [['note', 'Комментарий проверки', 'textarea']],
+                    submit: 'Отключено',
+                  })
+                }
+              >
+                Подтвердить отключение
+              </button>
+            )}
+        </Item>
+      )
+    })
+  }
+  function decisions(r: Data['requests'][number]) {
+    const expired = r.until_date < after(0) && !['closed', 'rejected'].includes(r.status)
+    const path = 'requests/' + r.id + '/decisions'
+    return (
+      <Item
+        key={r.id}
+        title={
+          name(r.person) + ' · ' + (r.resource === 'contract' ? 'Договоры поставки' : 'Складской журнал')
+        }
+        text={r.reason + ' · по ' + date(r.until_date) + (r.comment ? ' · ' + r.comment : '')}
+      >
+        <Badge>{expired ? 'Срок истёк' : status[r.status]}</Badge>
+        {!expired && role === r.status && person !== r.person && (
+          <>
+            <button
+              onClick={() =>
+                confirm({
+                  title: 'Отклонить заявку',
+                  submit: 'Отклонить',
+                  path,
+                  fields: [rejection],
+                  body: { approve: false },
+                })
+              }
+            >
+              Отклонить
+            </button>
+            <button className="primary" disabled={busy} onClick={() => send(path, { approve: true })}>
+              {director || role === 'manager' ? 'Согласовать' : 'Выдать доступ'}
+            </button>
+          </>
+        )}
+        {!expired && r.status === 'granted' && (security || r.person === person) && (
+          <button
+            className="danger"
+            onClick={() =>
+              confirm({
+                title: 'Закрыть доступ?',
+                path: 'grants/' + r.id + '/close',
+                fields: [],
+                submit: 'Закрыть доступ',
+                danger: true,
+              })
+            }
+          >
+            Закрыть доступ
+          </button>
+        )}
+      </Item>
+    )
+  }
+  const activeTasks = d.tasks.filter((t) => !t.closed)
+  const tomsk = !!d.hasContract
+  const accessOptions: Record<string, string> = {
+    journal: 'Складской журнал · чтение',
+    ...(tomsk ? { contract: 'Договоры поставки · подпись' } : {}),
+  }
+  const requestAccess = (resource?: string) =>
+    confirm({
+      title: 'Запросить доступ',
+      path: 'requests',
+      help: 'Сначала заявку проверит руководитель отдела, если он назначен. Затем её согласует директор, а доступ выдаст служба ИБ. Максимальный срок — 90 дней.',
+      fields: [['resource', 'Ресурс', 'resource', resource], ['reason', 'Основание', 'textarea'], until],
+      submit: 'Отправить на согласование',
+    })
+  const { stage, stock, received, act } = d.shipment
+  function shipment() {
+    const names = [
+      'Ожидает подписания договора',
+      'К отгрузке',
+      'В пути',
+      'Расхождение',
+      'К сверке',
+      'На подтверждении',
+      'Закрыта',
+    ]
+    return (
+      <Panel title="ПОСТ-001 · Комплектующие">
+        <Item title="Склад Н-2 → Кемерово" text={'Заказано 32 палеты · На складе ' + stock}>
+          <Badge>{names[stage]}</Badge>
+        </Item>
+        {received != null && <Item title={'Принято палет · ' + received} text={act} />}
+        <div className="actions">
+          {stage === 1 && role === 'warehouse' && (
+            <button className="primary" disabled={busy} onClick={() => send('shipment/ship')}>
+              Отгрузить 32 палеты
+            </button>
+          )}
+          {stage === 2 && role === 'receiver' && (
+            <button
+              className="primary"
+              onClick={() =>
+                confirm({
+                  title: 'Принять поставку',
+                  path: 'shipment/accept',
+                  fields: [
+                    ['quantity', 'Количество палет', 'number', '32'],
+                    ['act', 'Номер акта'],
+                  ],
+                  submit: 'Подтвердить приёмку',
+                })
+              }
+            >
+              Принять поставку
+            </button>
+          )}
+          {stage === 3 && role === 'warehouse' && (
+            <button
+              onClick={() =>
+                confirm({
+                  title: 'Согласовать расхождение',
+                  path: 'shipment/adjust',
+                  fields: [['act', 'Акт корректировки']],
+                  submit: 'Согласовать',
+                })
+              }
+            >
+              Оформить корректировку
+            </button>
+          )}
+          {stage === 4 && role === 'accountant' && (
+            <button disabled={busy} onClick={() => send('shipment/check')}>
+              Подтвердить сверку
+            </button>
+          )}
+          {stage === 5 && director && d.canFinishShipment && (
+            <button disabled={busy} onClick={() => send('shipment/finish')}>
+              Закрыть поставку
+            </button>
+          )}
+        </div>
+      </Panel>
+    )
+  }
+  function office(self: Person) {
+    const journal = role === 'warehouse' || validGrant(self, 'journal')
+    const { canSign, ready, missing } = signing(self)
+    return (
+      <>
+        <Panel title="Документы ELMA">
+          {tomsk && (
+            <Item
+              title="Договор поставки № 18"
+              text={
+                stage > 0
+                  ? 'Подписан'
+                  : ready
+                    ? 'Можно подписать'
+                    : signingIssue ||
+                      (missing ? 'Для подписания требуется ' + missing : 'Дождитесь проверки полномочий')
+              }
+            >
+              {canSign ? (
+                <button onClick={() => resource('contract')}>Открыть договор</button>
+              ) : (
+                <button onClick={() => requestAccess('contract')}>Запросить право подписи</button>
+              )}
+            </Item>
+          )}
+          {self.canApprove && (
+            <Item
+              title="Заявка на закупку № 81"
+              text={d.approvalDone ? 'Согласована' : 'Требуется согласование'}
+            >
+              <button onClick={() => resource('approval')}>Открыть заявку</button>
+            </Item>
+          )}
+          <Item title="Складской журнал" text="Приёмка № 81 · Только чтение">
+            {journal ? (
+              <button onClick={() => resource('journal')}>Открыть запись</button>
+            ) : (
+              <button onClick={() => requestAccess('journal')}>Запросить доступ</button>
+            )}
+          </Item>
+        </Panel>
+        {!location.hostname.startsWith('office.') && (
+          <a href="https://office.sever.net/auth/login" target="_blank" rel="noopener noreferrer">
+            Открыть ELMA через единый вход <I icon={faArrowUpRightFromSquare} />
+          </a>
+        )}
+      </>
+    )
+  }
+
+  function dismissal(c: Dismissal) {
+    const employee = d.employees.find((e) => e.id === c.person)
+    return employee ? (
+      <DismissalDetails
+        key={c.id}
+        record={c}
+        employee={employee}
+        org={org.id}
+        csrf={user.csrf}
+        company={org.title}
+        role={role}
+        confirm={confirm}
+        tasks={tasks}
+        data={d}
+      />
+    ) : (
+      <Empty key={c.id}>Сотрудник недоступен</Empty>
+    )
+  }
+  const detail = arg ? decodeSafe(arg) : ''
+  const pickedPower = d.powers.find((p) => p.id === detail)
+  const pickedSeal = d.seals.find((s) => s.id === detail)
+  const detailTitle =
+    (tab === 'employees' && selected?.name) ||
+    ((tab === 'powers' || tab === 'me') && pickedPower?.id) ||
+    (tab === 'seals' && pickedSeal?.id) ||
+    ''
+  function contents(self: Person) {
+    switch (tab) {
+      case 'assistant':
+        return <Assistant key={org.id} org={org.id} csrf={user.csrf} d={d} self={self} confirm={confirm} />
+      case 'workspace':
+        return (
+          <Workspace
+            key={org.id + user.login}
+            org={org}
+            user={user}
+            data={d}
+            prefix={prefix}
+            send={send}
+            busy={busy}
+          />
+        )
+      case 'structure':
+        return (
+          <Organization
+            key={org.id}
+            data={d}
+            org={org}
+            confirm={confirm}
+            open={
+              nav.includes('employees')
+                ? (id) => {
+                    setAnchor(undefined)
+                    go('employees', id)
+                  }
+                : undefined
+            }
+          />
+        )
+      case 'accounts':
+        return (
+          <>
+            <Accounts data={d} confirm={confirm} />
+            <VpnInvites org={org.id} csrf={user.csrf} />
+          </>
+        )
+      case 'database':
+        return <Database data={d} />
+      case 'team': {
+        const queue = d.requests.filter((r) => r.status === 'manager' && r.until_date >= after(0))
+        return (
+          <>
+            <Team data={d} />
+            <Panel title="На согласовании">
+              {queue.length ? queue.map(decisions) : <Empty>Нет заявок на доступ</Empty>}
+            </Panel>
+          </>
+        )
+      }
+      case 'employees':
+        return registry()
+      case 'me':
+        return pickedPower ? <Panel>{power(pickedPower)}</Panel> : card(self)
+      case 'powers':
+        return (
+          <Panel>
+            {pickedPower ? (
+              power(pickedPower)
+            ) : d.powers.length ? (
+              d.powers.map(power)
+            ) : (
+              <Empty>Доверенностей нет</Empty>
+            )}
+          </Panel>
+        )
+      case 'seals':
+        return (
+          <Panel>
+            {pickedSeal ? seal(pickedSeal) : d.seals.length ? d.seals.map(seal) : <Empty>Печатей нет</Empty>}
+          </Panel>
+        )
+      case 'mandates':
+        return (
+          <>
+            {d.isLegalClientView && (
+              <Panel title="Правовое сопровождение клиента">
+                <p>
+                  {d.legalClient?.dept || 'Правовой отдел'} · Доступ ограничен только делами МЧД выбранного
+                  доверителя. Кадровый реестр, файлы и внутренние разделы клиента закрыты.
+                </p>
+              </Panel>
+            )}
+            <Panel>
+              {mandates.length ? (
+                mandates.map(mandate)
+              ) : (
+                <Empty>{nav.includes('me') ? 'Вы ещё не запрашивали доверенности' : 'Новых заявок нет'}</Empty>
+              )}
+            </Panel>
+            {role === 'legal' && <CounterpartyNotices org={org.id} csrf={user.csrf} role={role} />}
+          </>
+        )
+      case 'sign':
+        return (
+          <>
+            {d.summary && (
+              <div className="metrics" aria-label="Сводка директора">
+                <div className={'metric-card ' + (d.summary.awaitingSign > 0 ? 'warn' : '')}>
+                  <small>Ждут подписи</small>
+                  <b>{d.summary.awaitingSign}</b>
+                </div>
+                <div className={'metric-card ' + (d.summary.waitingFns > 0 ? 'bad' : '')}>
+                  <small>Ожидают ФНС / отзыв</small>
+                  <b>{d.summary.waitingFns}</b>
+                </div>
+                <div className={'metric-card ' + (d.summary.expiring30 > 0 ? 'warn' : '')}>
+                  <small>Истекают ≤ 30 дн.</small>
+                  <b>{d.summary.expiring30}</b>
+                </div>
+                <div className="metric-card">
+                  <small>Действующих МЧД</small>
+                  <b>{d.summary.activePowers}</b>
+                </div>
+              </div>
+            )}
+            <Panel title="Доверенности">
+              {signingQueue.length ? signingQueue.map(power) : <Empty>Все документы обработаны</Empty>}
+            </Panel>
+            {d.powers.some((p) => p.syncStatus === 'confirmed') && (
+              <Panel title="Ответы ФНС">
+                {d.powers.filter((p) => p.syncStatus === 'confirmed').map(power)}
+              </Panel>
+            )}
+          </>
+        )
+      case 'tasks': {
+        const queue = d.tasks.filter((t) => (director ? t.kind === 'revoke' : t.kind === 'receive'))
+        return <Panel>{queue.length ? tasks(queue) : <Empty>Задач по увольнениям нет</Empty>}</Panel>
+      }
+      case 'cases':
+        return (
+          <>
+            {isHr && <Notify key={org.id} org={org.id} confirm={confirm} />}
+            {d.cases.length ? (
+              d.cases.map((c) => <Panel key={c.id}>{dismissal(c)}</Panel>)
+            ) : (
+              <Panel>
+                <Empty>Нет приказов об увольнении</Empty>
+              </Panel>
+            )}
+          </>
+        )
+      case 'access':
+        return (
+          <Panel>{d.requests.length ? d.requests.map(decisions) : <Empty>Заявок на доступ нет</Empty>}</Panel>
+        )
+      case 'office':
+        return office(self)
+      case 'shipment':
+        return shipment()
+      case 'tickets':
+        return (
+          <Panel>
+            {d.tickets.length ? (
+              d.tickets.map((t) => (
+                <Item
+                  key={t.id}
+                  title={t.subject}
+                  text={[name(t.person), t.kind, t.result].filter(Boolean).join(' · ')}
+                >
+                  <Badge>{t.result ? 'Закрыта' : 'Ожидает ответа'}</Badge>
+                  {support && !t.result && (
+                    <button
+                      onClick={() =>
+                        confirm({
+                          title: 'Ответить сотруднику',
+                          path: 'tickets/' + t.id + '/resolve',
+                          fields: [['result', 'Решение', 'textarea']],
+                          submit: 'Отправить и закрыть',
+                        })
+                      }
+                    >
+                      Ответить
+                    </button>
+                  )}
+                </Item>
+              ))
+            ) : (
+              <Empty>Нет обращений</Empty>
+            )}
+          </Panel>
+        )
+      case 'equipment':
+        return (
+          <Panel>
+            {d.equipment.length ? (
+              d.equipment.map((e) => (
+                <Item key={e.id} title={e.label + ' · ' + e.id} text={name(e.person)}>
+                  {e.person && (
+                    <button
+                      onClick={() =>
+                        confirm({
+                          title: 'Принять устройство?',
+                          path: 'equipment/' + encodeURIComponent(e.id) + '/return',
+                          fields: [],
+                          help: e.label + ' · ' + e.id,
+                          submit: 'Подтвердить возврат',
+                        })
+                      }
+                    >
+                      Принять
+                    </button>
+                  )}
+                </Item>
+              ))
+            ) : (
+              <Empty>Нет выданных устройств</Empty>
+            )}
+          </Panel>
+        )
+      case 'events':
+        return security || role === 'audit' ? (
+          <Audit key={org.id + '-' + user.login + '-' + role} org={org.id} />
+        ) : null
+      case 'devices':
+        return (
+          <>
+            {(security || role === 'sysadmin') && <VpnInvites org={org.id} csrf={user.csrf} />}
+            {security && (
+              <Panel title="Связь с офисами">
+                {d.offices.map((o) => (
+                  <Item key={o.id} title={o.city} text={o.title}>
+                    <Badge>{o.online ? 'На связи' : 'Недоступен'}</Badge>
+                    {org.id === o.id && (
+                      <button
+                        onClick={() =>
+                          confirm({
+                            title: o.online ? 'Отключить учебный узел?' : 'Включить учебный узел?',
+                            path: 'network/toggle',
+                            fields: [],
+                            help: o.city,
+                            submit: 'Подтвердить',
+                          })
+                        }
+                      >
+                        {o.online ? 'Отключить узел' : 'Включить узел'}
+                      </button>
+                    )}
+                  </Item>
+                ))}
+              </Panel>
+            )}
+            <Panel title="Профили VPN">
+              {d.devices.map((v) => (
+                <Item key={v.profile} title={v.name} text={v.profile + ' · ' + v.ip}>
+                  <Badge>
+                    {v.stale
+                      ? 'Ожидает ответа'
+                      : v.revoked
+                        ? v.connected
+                          ? 'Ожидает отключения'
+                          : 'Отключён'
+                        : v.connected
+                          ? 'Разрешён'
+                          : 'Ожидает подключения'}
+                  </Badge>
+                  {!v.revoked && v.profile !== user.login && (v.manageable ?? security) && (
+                    <button
+                      className="danger"
+                      onClick={() =>
+                        confirm({
+                          title: 'Отключить устройство?',
+                          path: 'devices/' + v.profile + '/revoke',
+                          submit: 'Отозвать ключ',
+                          fields: [],
+                          danger: true,
+                          help: v.name + ' · ' + v.profile + '. Остальные устройства сохранят доступ.',
+                        })
+                      }
+                    >
+                      Отозвать ключ
+                    </button>
+                  )}
+                </Item>
+              ))}
+            </Panel>
+          </>
+        )
+      case 'control': {
+        const alerts = d.devices.filter((v) => v.stale || (v.revoked && v.connected))
+        const expiring = d.employees.filter((e) => e.active && e.cert && e.cert <= after(30))
+        const lost = d.seals.filter((s) => s.lost)
+        const powers = d.powers.filter((p) => p.status === 'active' && p.until_date <= after(30))
+        const pending = d.requests.filter((r) => r.status === 'security' && r.until_date >= after(0))
+        const corrections = d.cases.filter((c) => c.correctionStatus === 'pending')
+        return (
+          <>
+            {d.summary && (
+              <div className="metrics" aria-label="Сводка ИБ">
+                <div className={'metric-card ' + (d.summary.fnsIncidents + d.summary.waitingFns > 0 ? 'bad' : '')}>
+                  <small>Сбои / ожидание ФНС</small>
+                  <b>{d.summary.fnsIncidents + d.summary.waitingFns}</b>
+                </div>
+                <div className={'metric-card ' + (d.summary.unconfirmedVpn > 0 ? 'warn' : '')}>
+                  <small>Неподтв. VPN</small>
+                  <b>{d.summary.unconfirmedVpn}</b>
+                </div>
+                <div className={'metric-card ' + (d.summary.openTasks > 0 ? 'warn' : '')}>
+                  <small>Задачи увольнения</small>
+                  <b>{d.summary.openTasks}</b>
+                </div>
+                <div className={'metric-card ' + (d.summary.expiring30 + d.summary.expiringCerts30 > 0 ? 'warn' : '')}>
+                  <small>Истекают ≤ 30 дн.</small>
+                  <b>{d.summary.expiring30 + d.summary.expiringCerts30}</b>
+                </div>
+                <div className="metric-card">
+                  <small>Приостановлены</small>
+                  <b>{d.summary.suspendedStaff}</b>
+                </div>
+                <div className={'metric-card ' + (d.summary.pendingNotices > 0 ? 'warn' : '')}>
+                  <small>Уведомления ЭП</small>
+                  <b>{d.summary.pendingNotices}</b>
+                </div>
+              </div>
+            )}
+            <FnsPanel
+              mode={d.fnsMode}
+              busy={busy}
+              change={(mode) => send('fns', { mode })}
+              powers={d.powers}
+              name={name}
+              open={(id) => go('powers', id)}
+            />
+            <Panel title="Требуют решения">
+              {corrections.map(dismissal)}
+              {pending.map(decisions)}
+              {alerts.map((a) => (
+                <Item
+                  key={a.profile}
+                  title={a.name}
+                  text={'VPN · ' + a.profile + ' · Нет подтверждения шлюза'}
+                >
+                  <button onClick={() => go('devices')}>Проверить</button>
+                </Item>
+              ))}
+              {lost.map((s) => (
+                <Item key={s.id} title={'Утрачена печать ' + s.id} text={name(s.person)}>
+                  <button onClick={() => go('seals', s.id)}>Открыть</button>
+                </Item>
+              ))}
+              {!alerts.length && !pending.length && !lost.length && !corrections.length && (
+                <Empty>Нет новых нарушений и заявок</Empty>
+              )}
+            </Panel>
+            <Panel title="Задачи при увольнении">
+              {activeTasks.length ? tasks(activeTasks) : <Empty>Все задачи закрыты</Empty>}
+            </Panel>
+            <Panel title="Контроль сроков">
+              {expiring.map((e) => (
+                <Item key={e.id} title={e.name} text={'Личная ЭП · по ' + date(e.cert)}>
+                  <Badge>{expiry(e.cert)}</Badge>
+                  <button
+                    onClick={() => {
+                      setAnchor(undefined)
+                      go('employees', e.id)
+                    }}
+                  >
+                    Карточка
+                  </button>
+                </Item>
+              ))}
+              {powers.map((p) => (
+                <Item key={p.id} title={name(p.person)} text={p.id + ' · по ' + date(p.until_date)}>
+                  <Badge>{state(p)}</Badge>
+                  <button onClick={() => go('powers', p.id)}>МЧД</button>
+                </Item>
+              ))}
+              {!expiring.length && !powers.length && <Empty>В ближайшие 30 дней сроки не истекают</Empty>}
+            </Panel>
+          </>
+        )
+      }
+    }
+  }
+  function pageActions() {
+    if (tab === 'control' && security)
+      return (
+        <div className="actions">
+          <button
+            onClick={async () => {
+              try {
+                setReport(await read<{ report: Record<string, unknown>; sha256: string }>(prefix + 'security-report'))
+              } catch {
+                setError('Не удалось сформировать отчёт ИБ')
+              }
+            }}
+          >
+            <I icon={faFileLines} />
+            Отчёт ИБ (PDF)
+          </button>
+          <Grafana />
+        </div>
+      )
+    if (tab === 'mandates' && nav.includes('me'))
+      return (
+        <button className="primary" onClick={() => newMandate()}>
+          <I icon={faPlus} />
+          Подать заявку
+        </button>
+      )
+    if (tab === 'access' && (nav.includes('me') || role === 'manager'))
+      return (
+        <button className="primary" onClick={() => requestAccess()}>
+          <I icon={faPlus} />
+          Запросить доступ
+        </button>
+      )
+    if (tab === 'tickets' && !support)
+      return (
+        <button
+          className="primary"
+          onClick={() =>
+            confirm({
+              title: 'Обращение в поддержку',
+              path: 'tickets',
+              submit: 'Отправить',
+              fields: [
+                ['kind', 'Тема'],
+                ['subject', 'Опишите проблему', 'textarea'],
+              ],
+            })
+          }
+        >
+          <I icon={faPlus} />
+          Новое обращение
+        </button>
+      )
+    if (tab === 'equipment')
+      return (
+        <button
+          className="primary"
+          onClick={() =>
+            confirm({
+              title: 'Выдача техники',
+              path: 'equipment',
+              submit: 'Выдать',
+              fields: [
+                ['person', 'Сотрудник', 'person'],
+                ['label', 'Название устройства'],
+                ['serial', 'Серийный номер'],
+              ],
+            })
+          }
+        >
+          <I icon={faPlus} />
+          Выдать технику
+        </button>
+      )
+  }
+  function renderField([key, label, type = 'text', value]: Field) {
+    const common = {
+      name: key,
+      defaultValue: value,
+      required:
+        type !== 'datetime-local' &&
+        key !== 'exclusions' &&
+        !(key === 'until' && form?.path.endsWith('/suspend')),
+      autoComplete: key === 'confirmNumber' ? 'off' : undefined,
+    }
+    return (
+      <label key={key}>
+        {label}
+        {type === 'template' ? (
+          <select
+            name={key}
+            defaultValue={d.mandateTemplates?.[0]?.id ?? ''}
+            onChange={(e) => {
+              const tpl = d.mandateTemplates?.find((t) => t.id === e.target.value)
+              const el = e.currentTarget.form
+              if (!tpl || !el) return
+              const scopeInput = el.elements.namedItem('scope') as HTMLTextAreaElement | null
+              const exclInput = el.elements.namedItem('exclusions') as HTMLTextAreaElement | null
+              const untilInput = el.elements.namedItem('until') as HTMLInputElement | null
+              if (scopeInput) scopeInput.value = tpl.scope
+              if (exclInput) exclInput.value = tpl.exclusions
+              if (untilInput) untilInput.value = after(tpl.days)
+            }}
+          >
+            <option value="">Без шаблона (вручную)</option>
+            {(d.mandateTemplates ?? []).map((t) => (
+              <option key={t.id} value={t.id}>
+                {t.title}
+              </option>
+            ))}
+          </select>
+        ) : ['dept', 'unit', 'manager', 'parent'].includes(type) ? (
+          <UnitField data={d} form={form} name={key} value={value} />
+        ) : type === 'person' ? (
+          <select {...common} defaultValue="">
+            <option disabled value="">
+              Выберите сотрудника
+            </option>
+            {d.people.map((e) => (
+              <option key={e.id} value={e.id}>
+                {e.name} · {e.dept}
+              </option>
+            ))}
+          </select>
+        ) : type === 'resource' ? (
+          <select {...common}>
+            {Object.entries(accessOptions).map(([v, t]) => (
+              <option key={v} value={v}>
+                {t}
+              </option>
+            ))}
+          </select>
+        ) : type === 'textarea' ? (
+          <textarea {...common} maxLength={240} />
+        ) : (
+          <input
+            {...common}
+            type={type}
+            maxLength={100}
+            min={type === 'date' ? after(0) : type === 'number' ? 0 : undefined}
+            max={
+              type === 'number' ? 32 : type === 'date' && form?.path === 'requests' ? after(90) : undefined
+            }
+            pattern={key === 'inn' ? '[0-9]{12}' : key === 'snils' ? '[0-9]{11}' : undefined}
+          />
+        )}
+      </label>
+    )
+  }
+  function submitForm(e: React.FormEvent<HTMLFormElement>) {
+    e.preventDefault()
+    if (!form) return
+    const body: Record<string, unknown> = { ...form.body }
+    for (const [key, value] of new FormData(e.currentTarget)) {
+      const text = String(value)
+        .trim()
+        .replace(/[\r\n\t]+/g, ' ')
+      if (key === 'template') continue
+      if (key === 'parent' || key === 'manager') {
+        body[key] = text || null
+        continue
+      }
+      if (!text && key !== 'effectiveAt' && key !== 'exclusions' && !(key === 'until' && form.path.endsWith('/suspend'))) {
+        setError('Заполните все обязательные поля')
+        return
+      }
+      if (!text) continue
+      body[key] =
+        key === 'quantity' ? Number(text) : key === 'effectiveAt' ? new Date(text).toISOString() : text
+    }
+    if (form.employee && body.confirmNumber !== form.employee.number) {
+      setError('Табельный номер не совпадает. Сверьте приказ с карточкой сотрудника.')
+      return
+    }
+    void send(form.path, body, form.version)
+  }
+  const showBack = !!arg || (!['employees', 'sign', 'control', 'seals'].includes(tab) && tab !== home)
+  const clearForm = () => {
+    setForm(undefined)
+    setError('')
+  }
+  const breadcrumb = (
+    <nav aria-label="Путь" className="crumbs">
+      <Link to={link(home)}>{org.title}</Link>
+      <I icon={faChevronRight} />
+      <Link to={link(tab)}>{title(tab)}</Link>
+      {detailTitle && (
+        <>
+          <I icon={faChevronRight} />
+          <span aria-current="page">{detailTitle}</span>
+        </>
+      )}
+    </nav>
+  )
+  const warning = error && (
+    <div role="alert" className="alert">
+      {error}{' '}
+      {stepUpNeeded && (
+        <a className="button primary" href="/auth/step-up">
+          Подтвердить вход
+        </a>
+      )}
+      <button
+        type="button"
+        aria-label="Закрыть сообщение"
+        onClick={() => {
+          setError('')
+          setStepUpNeeded(false)
+        }}
+      >
+        <I icon={faXmark} />
+      </button>
+    </div>
+  )
+  const signState = signing(self)
+  return (
+    <div className="shell">
+      {open && <button className="overlay" onClick={() => setOpen(false)} aria-label="Закрыть меню" />}
+      <aside className={'sidebar' + (open ? ' open' : '')}>
+        <Brand />
+        <label className="company">
+          <I icon={faBuilding} />
+          <select
+            aria-label="Компания"
+            disabled={user.orgs.length === 1}
+            value={org.id}
+            onChange={(e) => navigate('/' + e.target.value + '/' + tab)}
+          >
+            {user.orgs.map((o) => (
+              <option key={o.id} value={o.id}>
+                {o.access === 'legal_client'
+                  ? o.title + ' · Правовое сопровождение'
+                  : o.title + ' · ' + o.city}
+              </option>
+            ))}
+          </select>
+        </label>
+        <nav aria-label="Разделы">
+          {nav.map((key) => (
+            <Link
+              className={key === tab ? 'active' : ''}
+              aria-current={key === tab ? 'page' : undefined}
+              onClick={() => setOpen(false)}
+              to={link(key)}
+              key={key}
+            >
+              <I icon={tabs[key][1]} />
+              <span>{title(key)}</span>
+            </Link>
+          ))}
+        </nav>
+        <div className="profile">
+          <Avatar name={org.name} />
+          <div>
+            <b>{org.name}</b>
+            <small>{roles[role]}</small>
+          </div>
+          <button title="Выйти" aria-label="Выйти" disabled={busy} onClick={() => send('logout')}>
+            <I icon={faRightFromBracket} />
+          </button>
+        </div>
+      </aside>
+      <main className="content">
+        <header className="topbar">
+          <button className="menu" aria-label="Меню" aria-expanded={open} onClick={() => setOpen(!open)}>
+            <I icon={faBars} />
+          </button>
+          {breadcrumb}
+          <div className="actions">
+            <button
+              aria-label={dark ? 'Светлая тема' : 'Тёмная тема'}
+              title={dark ? 'Светлая тема' : 'Тёмная тема'}
+              className="theme"
+              onClick={() => setDark(!dark)}
+            >
+              <I icon={dark ? faSun : faMoon} />
+            </button>
+            {showBack && (
+              <button className="back" onClick={back} aria-label="Назад">
+                <I icon={faChevronLeft} />
+                <span>Назад</span>
+              </button>
+            )}
+          </div>
+        </header>
+        <div className="page-title">
+          <h1>{detailTitle && tab !== 'employees' ? detailTitle : title(tab)}</h1>
+          <div className="actions">{pageActions()}</div>
+        </div>
+        {!form && !doc && !(tab === 'employees' && selected) && warning}
+        {arg && !detailTitle && !employeeLoading ? (
+          <Panel>
+            <Empty>Запись недоступна</Empty>
+            <Link to={link(tab)}>Вернуться в раздел</Link>
+          </Panel>
+        ) : (
+          contents(self)
+        )}
+      </main>
+      {tab === 'employees' && selected && (
+        <Modal title="Карточка сотрудника" anchor={anchor} close={back}>
+          <div className="tools bar modal-crumbs">
+            {breadcrumb}
+          </div>
+          {!form && warning}
+          {card(selected)}
+        </Modal>
+      )}
+      {form && (
+        <Modal title={form.title} close={clearForm}>
+          <form className="stack" onSubmit={submitForm}>
+            {form.help && <p>{form.help}</p>}
+            {form.employee && (
+              <div className="alert">
+                <b>
+                  {form.employee.name} · {form.employee.number}
+                </b>
+                <small>
+                  {org.title} · {org.city}
+                </small>
+                <small>
+                  {form.employee.dept} · {form.employee.job}
+                </small>
+              </div>
+            )}
+            {form.fields.map(renderField)}
+            {warning}
+            <div className="actions">
+              <button type="button" onClick={clearForm}>
+                Отмена
+              </button>
+              <button type="submit" className={form.danger ? 'danger' : 'primary'} disabled={busy}>
+                {busy ? 'Отправляем…' : form.submit}
+              </button>
+            </div>
+          </form>
+        </Modal>
+      )}
+      {doc && (
+        <Modal
+          title={doc.title}
+          close={() => {
+            setDoc(undefined)
+            setError('')
+          }}
+        >
+          <p>{doc.text}</p>
+          <small>Учебный образец · {org.title}</small>
+          {doc.resource === 'contract' &&
+            (stage > 0 ? (
+              <Badge>Подписан</Badge>
+            ) : (
+              <>
+                <p>
+                  {signState.ready
+                    ? 'ЭП, МЧД и право подписи действуют'
+                    : signingIssue ||
+                      (signState.missing
+                        ? 'Требуется ' + signState.missing
+                        : 'Дождитесь проверки полномочий')}
+                </p>
+                <button
+                  disabled={!signState.ready || busy}
+                  className="primary"
+                  onClick={() => send('resources/contract/sign')}
+                >
+                  Подписать договор
+                </button>
+              </>
+            ))}
+          {doc.resource === 'approval' &&
+            (doc.approved || d.approvalDone ? (
+              <Badge>Согласовано</Badge>
+            ) : (
+              <button className="primary" disabled={busy} onClick={() => send('resources/approval/approve')}>
+                Согласовать заявку
+              </button>
+            ))}
+          {warning}
+        </Modal>
+      )}
+      {stamp && (
+        <Modal title={'Оттиск ' + stamp.id} close={() => setStamp(undefined)}>
+          <div className="stamp" role="img" aria-label={'Учебный оттиск ' + stamp.id}>
+            <b>{org.title}</b>
+            <span>{stamp.id}</span>
+            <small>{stamp.label}</small>
+          </div>
+          <small>Учебный образец · {org.city}</small>
+          <Panel title="Акты передачи">
+            {d.acts
+              .filter((a) => a.seal === stamp.id)
+              .map((a) => (
+                <Item
+                  key={a.id}
+                  title={a.kind + ' · ' + name(a.person)}
+                  text={time(a.created) + ' · Акт ' + a.id.slice(0, 8)}
+                />
+              ))}
+            {!d.acts.some((a) => a.seal === stamp.id) && <Empty>Нет актов</Empty>}
+          </Panel>
+        </Modal>
+      )}
+      {report && (
+        <Modal title="Отчёт информационной безопасности" close={() => setReport(undefined)}>
+          <div className="stack">
+            <small>
+              {String(report.report.org)} · {time(String(report.report.generatedAt))} · Сформировал:{' '}
+              {String(report.report.generatedBy)} · Режим ФНС: {String(report.report.fnsMode)}
+            </small>
+            <div className="metrics">
+              {Object.entries((report.report.summary as Record<string, number>) ?? {}).map(([k, v]) => {
+                const labels: Record<string, string> = {
+                  employeesTotal: 'Всего в штате',
+                  employeesActive: 'Активных',
+                  employeesSuspended: 'Приостановлены',
+                  employeesFired: 'Уволены',
+                  activePowers: 'Действующих МЧД',
+                  waitingFns: 'Ожидают ФНС',
+                  fnsIncidentsOpen: 'Открытых сбоев ФНС',
+                  expiringPowers30: 'МЧД ≤ 30 дн.',
+                  expiringPowers7: 'МЧД ≤ 7 дн.',
+                  expiringCerts30: 'ЭП ≤ 30 дн.',
+                  openTasks: 'Задач увольнения',
+                  pendingNotices: 'Уведомлений ЭП',
+                  criticalCounterpartiesPending: 'Критич. контрагенты (ст. 189)',
+                  openRpaTasks: 'Задач RPA / API',
+                  unconfirmedVpn: 'Неподтв. VPN',
+                  journalTamper24h: 'Попыток правки журнала (24 ч)',
+                  accessDenied24h: 'Отказов доступа (24 ч)',
+                }
+                return (
+                  <div key={k} className="metric-card">
+                    <small>{labels[k] || k}</small>
+                    <b>{v}</b>
+                  </div>
+                )
+              })}
+            </div>
+            <small>{String(report.report.note)}</small>
+            <small className="mono">SHA-256: {report.sha256}</small>
+            <div className="actions no-print">
+              <button className="primary" onClick={() => window.print()}>
+                Сохранить / распечатать PDF
+              </button>
+              <button onClick={() => setReport(undefined)}>Закрыть</button>
+            </div>
+          </div>
+        </Modal>
+      )}
+      {notice && (
+        <div role="status" className="toast">
+          {notice}
+        </div>
+      )}
+    </div>
+  )
+}
+function decodeSafe(s: string) {
+  try {
+    return decodeURIComponent(s)
+  } catch {
+    return ''
+  }
+}
+createRoot(document.getElementById('root')!).render(
+  <QueryClientProvider client={client}>
+    <BrowserRouter>
+      <Main />
+    </BrowserRouter>
+  </QueryClientProvider>,
+)

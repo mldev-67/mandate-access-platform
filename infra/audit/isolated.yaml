@@ -1,0 +1,50 @@
+# Install only in the security team's environment. No published ports.
+# Uplink is provided by the operator and must route to the DB through a private VPN.
+name: sever-security
+services:
+  archive:
+    image: postgres:18-alpine
+    environment:
+      POSTGRES_DB: archive
+      POSTGRES_PASSWORD: ${ARCHIVE_ROOT_PASS:?}
+      AUDIT_WRITER_PASS: ${AUDIT_WRITER_PASS:?}
+    networks: [vault]
+    volumes:
+      - auditdata:/var/lib/postgresql
+      - ./archive.sql:/docker-entrypoint-initdb.d/archive.sql:ro
+    healthcheck:
+      test: ["CMD-SHELL","pg_isready -h 127.0.0.1 -U postgres -d archive"]
+      interval: 3s
+      timeout: 2s
+      retries: 20
+    restart: unless-stopped
+  audit-copy:
+    image: postgres:18-alpine
+    depends_on:
+      archive: {condition: service_healthy}
+    networks: [uplink, vault]
+    environment:
+      SOURCE_HOST: ${SOURCE_HOST:?}
+      SOURCE_DB: ${SEVER_DB:-portal}
+      AUDIT_READER_PASS: ${AUDIT_READER_PASS:?}
+      AUDIT_WRITER_PASS: ${AUDIT_WRITER_PASS:?}
+    user: postgres
+    entrypoint: ["sh", "/audit/sync.sh"]
+    volumes:
+      - ./sync.sh:/audit/sync.sh:ro
+      - ./sync.sql:/audit/sync.sql:ro
+    read_only: true
+    tmpfs: ["/tmp"]
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD-SHELL", "test -f /tmp/ok && test $$(( $$(date +%s) - $$(stat -c %Y /tmp/ok) )) -lt 30"]
+      interval: 5s
+      timeout: 2s
+      retries: 2
+networks:
+  uplink:
+    external: true
+    name: ${AUDIT_VPN_NETWORK:?}
+  vault: {internal: true}
+volumes:
+  auditdata: {}

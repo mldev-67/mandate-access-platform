@@ -1,0 +1,11 @@
+#!/bin/sh
+set -eu
+cd "$(dirname "$0")"
+if [ ! -f .local/env ]; then node infra/init.mjs; fi
+node infra/audit/secrets.mjs
+if [ -f .local/assistant.gguf ]; then export COMPOSE_PROFILES="${COMPOSE_PROFILES:-ai}"; fi
+if [ "$#" = 0 ]; then
+  (cd web && npm ci && npm run build)
+  set -- up --build -d
+fi
+exec docker compose --env-file .local/env "$@"

@@ -1,0 +1,17 @@
+groups:
+  - name: sever
+    rules:
+      - alert: PortalUnavailable
+        expr: up{job="sever"} == 0
+        for: 30s
+      - alert: BackupOverdue
+        expr: time() - sever_last_backup_seconds > 900
+        for: 1m
+      - alert: RevocationNeedsAttention
+        expr: sever_fns_incidents > 0
+        for: 1m
+      - alert: WireGuardNeedsConfirmation
+        expr: sever_vpn_unconfirmed > 0
+        for: 1m
+      - alert: JournalMutationAttempt
+        expr: sever_journal_attempts_1h > 0

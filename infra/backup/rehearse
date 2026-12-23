@@ -1,0 +1,42 @@
+#!/bin/sh
+# A disposable database with no network, no published ports and no source connection.
+set -eu
+cd "$(dirname "$0")/../.."
+umask 077
+./run exec -T backup sh /snapshot.sh once
+tag=$(./run exec -T backup sh -c 'cd /copies; ls -1d 20??????T??????Z-???????? | sort | tail -1')
+case "$tag" in ''|*[!0-9a-zA-Z-]*) exit 1 ;; esac
+dest=".local/recovery-$tag"
+mkdir -m 700 "$dest"
+./run cp "backup:/copies/$tag/." "$dest/"
+(cd "$dest" && shasum -a 256 -c SHA256SUMS)
+container=$(docker run --rm -d --network none -e POSTGRES_PASSWORD="$(openssl rand -hex 32)" postgres:18-alpine)
+trap 'docker rm -f "$container" >/dev/null 2>&1 || :' EXIT
+i=0
+until docker exec "$container" pg_isready -h 127.0.0.1 -U postgres >/dev/null 2>&1; do
+    i=$((i+1)); [ "$i" -lt 60 ] || exit 1; sleep 1
+done
+docker exec "$container" psql -v ON_ERROR_STOP=1 -U postgres -c 'CREATE ROLE portal; CREATE ROLE identity; CREATE ROLE audit_reader; CREATE ROLE backup_reader; CREATE ROLE portal_web;'
+for db in portal identity; do
+    docker exec "$container" createdb -U postgres "$db"
+    docker exec -i "$container" pg_restore -U postgres -d "$db" --exit-on-error --single-transaction < "$dest/$db.dump"
+done
+docker exec -i "$container" psql -v ON_ERROR_STOP=1 -U postgres -d portal <<'SQL'
+DO $$
+BEGIN
+ IF NOT EXISTS(SELECT FROM org) OR EXISTS(SELECT FROM public.session) OR EXISTS(SELECT FROM challenge)
+    OR EXISTS(SELECT FROM device d JOIN authorized_device a USING(profile) WHERE d.revoked IS NOT NULL)
+    OR has_table_privilege('portal_web','security_log.audit','DELETE,TRUNCATE,UPDATE')
+    OR EXISTS(SELECT FROM employed WHERE fired<=now()) THEN
+    RAISE EXCEPTION 'Invalid recovered access controls';
+ END IF;
+END $$;
+SELECT (SELECT count(*) FROM employee) AS appointments,(SELECT count(*) FROM work_file) AS files,
+ (SELECT count(*) FROM security_log.audit) AS events, (SELECT count(*) FROM public.session) AS sessions;
+SQL
+docker exec "$container" psql -v ON_ERROR_STOP=1 -U postgres -d identity -Atc "select count(*)>0 from realm where name='sever'" | grep -qx t
+if [ "${CHECK_T15:-}" = yes ]; then
+    docker exec "$container" psql -U postgres -d portal -Atc "select exists(select from work_file f where f.filename='T15-backup.txt' and f.content=convert_to('T15 backup recovery','UTF8') and not exists(select from work_reader r where r.file_id=f.id))" | grep -qx t
+    echo "PASS T15 file contents intact and no revoked readers regain access"
+fi
+echo "PASS Verified isolated restore of portal, files and identity in $dest"
