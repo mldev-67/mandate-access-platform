@@ -254,7 +254,7 @@ function Portal({ user, onLock }: { user: User; onLock: () => void }) {
   const isLegalClient = org.access === 'legal_client'
   const baseNav: Tab[] = isLegalClient
     ? ['mandates']
-    : [...(navigation[org.role] ?? basic), 'structure', 'workspace']
+    : Array.from(new Set([...(navigation[org.role] ?? basic), 'structure', 'workspace', 'assistant']))
   const nav: Tab[] =
     org.dataset === 'meridian' ? baseNav.filter((t) => t !== 'shipment') : baseNav
   const tab =

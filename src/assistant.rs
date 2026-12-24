@@ -175,6 +175,47 @@ async fn infer(text: &str) -> Option<String> {
     parse_topic(raw)
 }
 
+async fn infer_rag(question: &str) -> Option<(String, V)> {
+    static RUNNING: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(2);
+    let _slot = RUNNING.try_acquire().ok()?;
+    let url = std::env::var("ASSISTANT_URL")
+        .ok()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())?;
+    if !url.ends_with("/api/v1/chat") {
+        return None;
+    }
+    let api_key = std::env::var("ASSISTANT_API_KEY")
+        .ok()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty());
+    let client = reqwest::Client::builder()
+        .timeout(Duration::from_secs(20))
+        .redirect(reqwest::redirect::Policy::none())
+        .build()
+        .ok()?;
+    let mut req = client.post(&url);
+    if let Some(key) = api_key {
+        req = req.bearer_auth(key);
+    }
+    let payload: V = req
+        .json(&json!({ "question": question }))
+        .send()
+        .await
+        .ok()?
+        .error_for_status()
+        .ok()?
+        .json()
+        .await
+        .ok()?;
+    let answer = payload["answer"].as_str()?.trim().to_string();
+    if answer.is_empty() {
+        return None;
+    }
+    let sources = payload.get("sources").cloned().unwrap_or_else(|| json!([]));
+    Some((answer, sources))
+}
+
 pub async fn suggest(
     State(pool): State<PgPool>,
     Path(org): Path<String>,
@@ -190,7 +231,18 @@ pub async fn suggest(
     )?;
     let u = user(&mut *pool.acquire().await?, &h, &org, true).await?;
     require(!u.via_legal_link, denied())?;
-    u.allow(&["employee", "warehouse", "accountant", "receiver"])?;
+    if data["mode"].as_str() == Some("qa") {
+        return if let Some((answer, sources)) = infer_rag(text).await {
+            Ok(Json(json!({
+                "topic": "unknown",
+                "engine": "Qwen",
+                "answer": answer,
+                "sources": sources
+            })))
+        } else {
+            Err(Error(503, "Ассистент Qwen временно недоступен"))
+        };
+    }
     if ["отозв", "удал", "парол", "увол", "отмен"]
         .iter()
         .any(|w| text.to_lowercase().contains(w))

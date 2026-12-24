@@ -11,13 +11,15 @@ const options = {
 }
 type Topic = keyof typeof options
 type Props = { d: Data; self: Person; confirm: (form: Form) => void; org: string; csrf: string }
-type Answer = { topic: Topic; engine: string; reason: string }
+type RagSource = { id?: string; title?: string; section?: string }
+type Answer = { topic: Topic; engine: string; reason: string; answer?: string; sources?: RagSource[] }
 export function Assistant({ d, self, confirm, org, csrf }: Props) {
   const [text, setText] = useState('')
   const [answer, setAnswer] = useState<Answer>()
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
-  async function ask() {
+  async function ask(mode: 'topic' | 'qa' = 'topic') {
+    if (text.trim().length < 3) return
     setBusy(true)
     setError('')
     setAnswer(undefined)
@@ -25,13 +27,20 @@ export function Assistant({ d, self, confirm, org, csrf }: Props) {
       const res = await fetch(api + 'orgs/' + org + '/assistant', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': csrf },
-        body: JSON.stringify({ text: text.trim() }),
-        signal: AbortSignal.timeout(10500),
+        body: JSON.stringify({ text: text.trim(), mode }),
+        signal: AbortSignal.timeout(22000),
       })
-      if (!res.ok) throw Error()
+      if (!res.ok) {
+        const body = (await res.json().catch(() => ({}))) as { message?: string }
+        throw Error(body.message || '')
+      }
       setAnswer({ ...(await res.json()), reason: text.trim() })
-    } catch {
-      setError('Не удалось разобрать запрос. Выберите задачу из списка.')
+    } catch (e) {
+      setError(
+        e instanceof Error && e.message
+          ? e.message
+          : 'Не удалось разобрать запрос. Выберите задачу из списка.',
+      )
     } finally {
       setBusy(false)
     }
@@ -73,7 +82,7 @@ export function Assistant({ d, self, confirm, org, csrf }: Props) {
           className="stack"
           onSubmit={(e) => {
             e.preventDefault()
-            void ask()
+            void ask('qa')
           }}
         >
           <label>
@@ -93,12 +102,15 @@ export function Assistant({ d, self, confirm, org, csrf }: Props) {
           </label>
           <div className="actions">
             <button type="submit" className="primary" disabled={busy}>
-              {busy ? 'Проверяем…' : 'Проверить полномочия'}
+              {busy ? 'Думаем…' : 'Спросить Qwen'}
+            </button>
+            <button type="button" disabled={busy || text.trim().length < 3} onClick={() => void ask('topic')}>
+              Проверить полномочия
             </button>
           </div>
           <small>
-            Запрос обрабатывается внутри стенда. Помощник только готовит черновики. Вы проверяете их перед
-            отправкой.
+            В модель Qwen передаётся только текст вопроса — без ФИО, ИНН, СНИЛС, ролей и доступов.
+            Помощник только подсказывает и готовит черновики.
           </small>
           {error && <p role="alert">{error}</p>}
         </form>
@@ -119,11 +131,27 @@ export function Assistant({ d, self, confirm, org, csrf }: Props) {
         </div>
       </Panel>
       {answer && (
-        <Panel title={options[answer.topic]}>
+        <Panel title={answer.answer ? 'Ответ Qwen' : options[answer.topic]}>
           <small>
             {answer.engine} · {self.name} · {self.dept}
           </small>
-          {task === 'unknown' ? (
+          {answer.answer ? (
+            <>
+              <p style={{ whiteSpace: 'pre-wrap' }}>{answer.answer}</p>
+              {answer.sources && answer.sources.length > 0 && (
+                <div className="detail-section">
+                  <small>Источники:</small>
+                  {answer.sources.map((s, idx) => (
+                    <Item
+                      key={s.id || String(idx)}
+                      title={s.title || s.id || 'Источник'}
+                      text={s.section}
+                    />
+                  ))}
+                </div>
+              )}
+            </>
+          ) : task === 'unknown' ? (
             <p>Пока я могу проверить четыре задачи из списка. Выберите подходящую или уточните запрос.</p>
           ) : task === 'approval' ? (
             <p>
