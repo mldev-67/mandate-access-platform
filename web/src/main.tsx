@@ -494,6 +494,7 @@ function Portal({ user, onLock }: { user: User; onLock: () => void }) {
         headers: {
           'Content-Type': 'application/json',
           'X-CSRF-Token': user.csrf,
+          'Idempotency-Key': crypto.randomUUID(),
         },
         body: JSON.stringify(body),
       })
