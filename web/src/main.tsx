@@ -3,7 +3,8 @@ import { Assistant } from './Assistant'
 import { Notify } from './Notify'
 import { Organization, Team, Transfer, Accounts, Database, UnitField, Grafana, VpnInvites } from './Administration'
 import { Audit } from './Audit'
-import { FnsPanel, FnsStatus } from './Fns'
+import { FnsStatus } from './Fns'
+import { DirectorDashboard, HrDashboard, SecurityDashboard } from './Dashboards'
 import React, { Fragment, useEffect, useState, useRef, type ReactNode } from 'react'
 import { createRoot } from 'react-dom/client'
 import { BrowserRouter, useNavigate, useLocation, Link } from 'react-router'
@@ -48,6 +49,7 @@ import {
   faArrowUpRightFromSquare,
   faLock,
   faXmark,
+  faChartPie,
 } from '@fortawesome/free-solid-svg-icons'
 import { Avatar, Badge, Modal, Empty, Panel, Item, SearchBar } from './ui'
 import {
@@ -76,6 +78,7 @@ import { CounterpartyNotices } from './Counterparties'
 import type { Dismissal, Field, Form } from './model'
 
 const tabs = {
+  dashboard: ['Дашборд', faChartPie],
   structure: ['Структура компании', faSitemap],
   workspace: ['Общение и файлы', faEnvelope],
   assistant: ['Помощник', faWandMagicSparkles],
@@ -104,7 +107,7 @@ const navigation: Record<string, Tab[]> = {
   sysadmin: ['accounts', 'devices', 'mandates'],
   dba: ['database', 'mandates'],
   manager: ['team', 'access', 'office', 'mandates'],
-  hr: ['employees', 'seals', 'cases', 'powers', 'mandates'],
+  hr: ['dashboard', 'employees', 'seals', 'cases', 'powers', 'mandates'],
   director: ['sign', 'powers', 'mandates', 'shipment'],
   security: ['control', 'access', 'devices', 'employees', 'powers', 'seals', 'cases', 'events', 'mandates'],
   it: ['tickets', 'equipment', 'mandates'],
@@ -1351,11 +1354,6 @@ function Portal({ user, onLock }: { user: User; onLock: () => void }) {
   const awaiting = (m: Mandate) =>
     (legal && m.stage === 'legal') || (m.person === person && m.stage === 'returned')
   const mandates = d.mandates.slice().sort((a, b) => Number(awaiting(b)) - Number(awaiting(a)))
-  const signingQueue = d.powers.filter(
-    (p) =>
-      ['draft', 'registering', 'revoking'].includes(p.status) ||
-      d.tasks.some((t) => t.object === p.id && !t.closed),
-  )
   function mandate(m: Mandate) {
     const path = 'mandates/' + m.id + '/'
     const body = { revision: m.revision }
@@ -1785,6 +1783,22 @@ function Portal({ user, onLock }: { user: User; onLock: () => void }) {
           </>
         )
       }
+      case 'dashboard':
+        return (
+          <HrDashboard
+            org={org}
+            data={d}
+            name={name}
+            confirm={confirm}
+            openEmployee={(id) => {
+              setAnchor(undefined)
+              go('employees', id)
+            }}
+            openSeal={(s) => setStamp(s)}
+            newMandate={newMandate}
+            goTab={(t) => go(t)}
+          />
+        )
       case 'employees':
         return registry()
       case 'me':
@@ -1917,60 +1931,21 @@ function Portal({ user, onLock }: { user: User; onLock: () => void }) {
           </>
         )
       }
-      case 'sign': {
-        const queueFiltered = signingQueue.filter((p) => matches(p.id, name(p.person), p.scope, state(p)))
-        const confirmedFns = d.powers
-          .filter((p) => p.syncStatus === 'confirmed')
-          .filter((p) => matches(p.id, name(p.person), p.scope, state(p)))
+      case 'sign':
         return (
-          <>
-            {d.summary && (
-              <div className="metrics" aria-label="Сводка директора">
-                <div className={'metric-card ' + (d.summary.awaitingSign > 0 ? 'warn' : '')}>
-                  <small>Ждут подписи</small>
-                  <b>{d.summary.awaitingSign}</b>
-                </div>
-                <div className={'metric-card ' + (d.summary.waitingFns > 0 ? 'bad' : '')}>
-                  <small>Ожидают ФНС / отзыв</small>
-                  <b>{d.summary.waitingFns}</b>
-                </div>
-                <div className={'metric-card ' + (d.summary.expiring30 > 0 ? 'warn' : '')}>
-                  <small>Истекают ≤ 30 дн.</small>
-                  <b>{d.summary.expiring30}</b>
-                </div>
-                <div className="metric-card">
-                  <small>Действующих МЧД</small>
-                  <b>{d.summary.activePowers}</b>
-                </div>
-              </div>
-            )}
-            <SearchBar
-              value={tabSearch}
-              onChange={setTabSearch}
-              placeholder="Поиск по номеру МЧД, ФИО, полномочиям…"
-              ariaLabel="Поиск документов на подпись"
-            />
-            <Panel title="Доверенности на обработку">
-              {queueFiltered.length ? (
-                groupedByPerson(queueFiltered, power, (n) => `${n} МЧД`)
-              ) : (
-                <Empty>
-                  {signingQueue.length ? 'По запросу ничего не найдено' : 'Все документы обработаны'}
-                </Empty>
-              )}
-            </Panel>
-            {d.powers.some((p) => p.syncStatus === 'confirmed') && (
-              <Panel title="Ответы ФНС">
-                {confirmedFns.length ? (
-                  groupedByPerson(confirmedFns, power, (n) => `${n} ответ.`)
-                ) : (
-                  <Empty>По запросу ответов ФНС не найдено</Empty>
-                )}
-              </Panel>
-            )}
-          </>
+          <DirectorDashboard
+            org={org}
+            data={d}
+            busy={busy}
+            signingIssue={signingIssue}
+            name={name}
+            send={send}
+            confirm={confirm}
+            openPower={(id) => setPowerModalId(id)}
+            newMandate={newMandate}
+            goTab={(t) => go(t)}
+          />
         )
-      }
       case 'cases': {
         const filteredCases = d.cases.filter((c) => {
           const emp = d.employees.find((e) => e.id === c.person)
@@ -2178,306 +2153,265 @@ function Portal({ user, onLock }: { user: User; onLock: () => void }) {
         )
       }
       case 'control': {
-        const alerts = d.devices.filter(
-          (v) => (v.stale || (v.revoked && v.connected)) && matches(v.name, v.profile, v.ip),
-        )
-        const expiring = d.employees.filter(
-          (e) => e.active && e.cert && e.cert <= after(30) && matches(e.name, e.number, e.dept),
-        )
-        const lost = d.seals.filter(
-          (s) => s.lost && matches(s.id, s.serial_no, s.label, name(s.person)),
-        )
-        const powers = d.powers.filter(
-          (p) => p.status === 'active' && p.until_date <= after(30) && matches(p.id, name(p.person), p.scope),
-        )
-        const pending = d.requests.filter(
-          (r) =>
-            r.status === 'security' &&
-            r.until_date >= after(0) &&
-            matches(r.id, name(r.person), r.reason),
-        )
-        const corrections = d.cases.filter((c) => {
-          const emp = d.employees.find((e) => e.id === c.person)
-          return (
-            c.correctionStatus === 'pending' &&
-            matches(c.id, c.order, emp?.name, emp?.number, c.correctionNo)
-          )
-        })
-        const matchedTaskIds = new Set<string>()
-        const caseBlocks = d.cases
-          .filter((c) => !c.cancelled)
-          .map((c) => {
-            const emp = d.employees.find((e) => e.id === c.person)
-            const cTasks = d.tasks.filter(
-              (t) => t.case_id === c.id || (!t.case_id && t.person === c.person),
-            )
-            for (const t of cTasks) matchedTaskIds.add(t.id)
-            const openCount = cTasks.filter((t) => !t.closed).length
-            const isConfirmed = !!c.securityConfirmedAt
-            const statusKey: 'pending' | 'ready' | 'confirmed' = isConfirmed
-              ? 'confirmed'
-              : openCount > 0 || c.pending
-                ? 'pending'
-                : 'ready'
-            const orderNum = statusKey === 'pending' ? 0 : statusKey === 'ready' ? 1 : 2
-            const badgeText = isConfirmed
-              ? 'Подтверждено'
-              : statusKey === 'ready'
-                ? 'Выполнено — ждёт подтверждения'
-                : 'Ожидает выполнения'
-            return { c, emp, cTasks, openCount, statusKey, orderNum, badgeText }
-          })
-          .sort((a, b) => a.orderNum - b.orderNum)
-        const orphanTasks = d.tasks.filter(
-          (t) => !matchedTaskIds.has(t.id) && matches(t.id, t.object, name(t.person)),
-        )
-        const counts = {
-          all: caseBlocks.length,
-          pending: caseBlocks.filter((x) => x.statusKey === 'pending').length,
-          ready: caseBlocks.filter((x) => x.statusKey === 'ready').length,
-          confirmed: caseBlocks.filter((x) => x.statusKey === 'confirmed').length,
+        const matchQuery = (q: string, ...parts: (string | null | undefined)[]) => {
+          const s = q.trim().toLowerCase()
+          if (!s) return true
+          return parts.some((p) => (p ?? '').toLowerCase().includes(s))
         }
-        const visibleCaseBlocks = caseBlocks.filter((b) => {
-          if (taskFilter !== 'all' && b.statusKey !== taskFilter) return false
-          return matches(
-            b.c.id,
-            b.c.order,
-            b.emp?.name,
-            b.emp?.number,
-            b.emp?.job,
-            ...b.cTasks.map((t) => t.object),
-          )
-        })
-        const fnsPowersFiltered = d.powers.filter((p) => matches(p.id, name(p.person), p.scope, state(p)))
         return (
-          <>
-            {d.summary && (
-              <div className="metrics" aria-label="Сводка ИБ">
-                <div className={'metric-card ' + (d.summary.fnsIncidents + d.summary.waitingFns > 0 ? 'bad' : '')}>
-                  <small>Сбои / ожидание ФНС</small>
-                  <b>{d.summary.fnsIncidents + d.summary.waitingFns}</b>
-                </div>
-                <div className={'metric-card ' + (d.summary.unconfirmedVpn > 0 ? 'warn' : '')}>
-                  <small>Неподтв. VPN</small>
-                  <b>{d.summary.unconfirmedVpn}</b>
-                </div>
-                <div className={'metric-card ' + (d.summary.openTasks > 0 ? 'warn' : '')}>
-                  <small>Задачи увольнения</small>
-                  <b>{d.summary.openTasks}</b>
-                </div>
-                <div className={'metric-card ' + (d.summary.expiring30 + d.summary.expiringCerts30 > 0 ? 'warn' : '')}>
-                  <small>Истекают ≤ 30 дн.</small>
-                  <b>{d.summary.expiring30 + d.summary.expiringCerts30}</b>
-                </div>
-                <div className="metric-card">
-                  <small>Приостановлены</small>
-                  <b>{d.summary.suspendedStaff}</b>
-                </div>
-                <div className={'metric-card ' + (d.summary.pendingNotices > 0 ? 'warn' : '')}>
-                  <small>Уведомления ЭП</small>
-                  <b>{d.summary.pendingNotices}</b>
-                </div>
-              </div>
-            )}
-            <SearchBar
-              value={tabSearch}
-              onChange={setTabSearch}
-              placeholder="Поиск по ФИО, номеру МЧД, приказу, печати или VPN…"
-              ariaLabel="Поиск в контроле ИБ"
-            />
-            <FnsPanel
-              mode={d.fnsMode}
-              busy={busy}
-              change={(mode) => send('fns', { mode })}
-              powers={fnsPowersFiltered}
-              name={name}
-              open={(id) => setPowerModalId(id)}
-            />
-            <Panel title="Требуют решения">
-              {corrections.length > 0 && <div className="accordion-list">{corrections.map(dismissal)}</div>}
-              {pending.map(decisions)}
-              {alerts.map((a) => (
-                <Item
-                  key={a.profile}
-                  title={a.name}
-                  text={'VPN · ' + a.profile + ' · Нет подтверждения шлюза'}
-                >
-                  <button onClick={() => go('devices')}>Проверить</button>
-                </Item>
-              ))}
-              {lost.map((s) => (
-                <Item key={s.id} title={'Утрачена печать ' + (s.serial_no || s.id)} text={name(s.person)}>
-                  <button onClick={() => setStamp(s)}>Открыть</button>
-                </Item>
-              ))}
-              {!alerts.length && !pending.length && !lost.length && !corrections.length && (
-                <Empty>Нет новых нарушений и заявок</Empty>
-              )}
-            </Panel>
-            <Panel title="Задачи при увольнении">
-              <div className="filter-pills" role="group" aria-label="Фильтр задач по статусу">
-                {(
-                  [
-                    ['all', `Все · ${counts.all}`],
-                    ['pending', `В работе · ${counts.pending}`],
-                    ['ready', `Ждут подтверждения · ${counts.ready}`],
-                    ['confirmed', `Подтверждённые · ${counts.confirmed}`],
-                  ] as const
-                ).map(([key, label]) => (
-                  <button
-                    key={key}
-                    type="button"
-                    aria-pressed={taskFilter === key}
-                    onClick={() => setTaskFilter(key)}
-                  >
-                    {label}
-                  </button>
-                ))}
-              </div>
-              {visibleCaseBlocks.length > 0 || orphanTasks.length > 0 ? (
-                <div className="accordion-list">
-                  {visibleCaseBlocks.map(({ c, emp, cTasks, openCount, statusKey, badgeText }) => {
-                    const isOpen = !!expandedCases[c.id] || !!tabSearch.trim()
-                    const doneCount = cTasks.length - openCount
-                    return (
-                      <div
-                        key={c.id}
-                        className={
-                          'accordion-card' +
-                          (isOpen ? ' is-open' : '') +
-                          (statusKey === 'confirmed'
-                            ? ' tone-confirmed'
-                            : statusKey === 'ready'
-                              ? ' tone-ready'
-                              : '')
-                        }
-                      >
+          <SecurityDashboard
+            org={org}
+            data={d}
+            busy={busy}
+            name={name}
+            send={send}
+            confirm={confirm}
+            openPower={(id) => setPowerModalId(id)}
+            openEmployee={(id) => {
+              setAnchor(undefined)
+              go('employees', id)
+            }}
+            openSeal={(s) => setStamp(s)}
+            goTab={(t) => go(t)}
+            renderCasesBlock={(query) => {
+              const corrections = d.cases.filter((c) => {
+                const emp = d.employees.find((e) => e.id === c.person)
+                return (
+                  c.correctionStatus === 'pending' &&
+                  matchQuery(query, c.id, c.order, emp?.name, emp?.number, c.correctionNo)
+                )
+              })
+              const matchedTaskIds = new Set<string>()
+              const caseBlocks = d.cases
+                .filter((c) => !c.cancelled)
+                .map((c) => {
+                  const emp = d.employees.find((e) => e.id === c.person)
+                  const cTasks = d.tasks.filter(
+                    (t) => t.case_id === c.id || (!t.case_id && t.person === c.person),
+                  )
+                  for (const t of cTasks) matchedTaskIds.add(t.id)
+                  const openCount = cTasks.filter((t) => !t.closed).length
+                  const isConfirmed = !!c.securityConfirmedAt
+                  const statusKey: 'pending' | 'ready' | 'confirmed' = isConfirmed
+                    ? 'confirmed'
+                    : openCount > 0 || c.pending
+                      ? 'pending'
+                      : 'ready'
+                  const orderNum = statusKey === 'pending' ? 0 : statusKey === 'ready' ? 1 : 2
+                  const badgeText = isConfirmed
+                    ? 'Подтверждено'
+                    : statusKey === 'ready'
+                      ? 'Выполнено — ждёт подтверждения'
+                      : 'Ожидает выполнения'
+                  return { c, emp, cTasks, openCount, statusKey, orderNum, badgeText }
+                })
+                .sort((a, b) => a.orderNum - b.orderNum)
+              const orphanTasks = d.tasks.filter(
+                (t) => !matchedTaskIds.has(t.id) && matchQuery(query, t.id, t.object, name(t.person)),
+              )
+              const counts = {
+                all: caseBlocks.length,
+                pending: caseBlocks.filter((x) => x.statusKey === 'pending').length,
+                ready: caseBlocks.filter((x) => x.statusKey === 'ready').length,
+                confirmed: caseBlocks.filter((x) => x.statusKey === 'confirmed').length,
+              }
+              const visibleCaseBlocks = caseBlocks.filter((b) => {
+                if (taskFilter !== 'all' && b.statusKey !== taskFilter) return false
+                return matchQuery(
+                  query,
+                  b.c.id,
+                  b.c.order,
+                  b.emp?.name,
+                  b.emp?.number,
+                  b.emp?.job,
+                  ...b.cTasks.map((t) => t.object),
+                )
+              })
+              return (
+                <>
+                  {corrections.length > 0 && (
+                    <Panel title="Исправления увольнений (решение ИБ)">
+                      <div className="accordion-list">{corrections.map(dismissal)}</div>
+                    </Panel>
+                  )}
+                  <Panel title="Задачи при увольнении">
+                    <div className="filter-pills" role="group" aria-label="Фильтр задач по статусу">
+                      {(
+                        [
+                          ['all', `Все · ${counts.all}`],
+                          ['pending', `В работе · ${counts.pending}`],
+                          ['ready', `Ждут подтверждения · ${counts.ready}`],
+                          ['confirmed', `Подтверждённые · ${counts.confirmed}`],
+                        ] as const
+                      ).map(([key, label]) => (
                         <button
+                          key={key}
                           type="button"
-                          className="accordion-head"
-                          aria-expanded={isOpen}
-                          onClick={() => setExpandedCases((prev) => ({ ...prev, [c.id]: !prev[c.id] }))}
+                          aria-pressed={taskFilter === key}
+                          onClick={() => setTaskFilter(key)}
                         >
-                          <div className="accordion-title">
-                            <strong>{emp?.name ?? name(c.person)}</strong>
-                            <small>
-                              {[
-                                emp?.number,
-                                emp?.job,
-                                'Приказ ' + c.order,
-                                cTasks.length ? `Задачи: ${doneCount}/${cTasks.length}` : 'Без подзадач',
-                              ]
-                                .filter(Boolean)
-                                .join(' · ')}
-                            </small>
-                          </div>
-                          <div className="accordion-meta">
-                            <Badge
-                              tone={
-                                statusKey === 'confirmed'
-                                  ? 'ok'
+                          {label}
+                        </button>
+                      ))}
+                    </div>
+                    {visibleCaseBlocks.length > 0 || orphanTasks.length > 0 ? (
+                      <div className="accordion-list">
+                        {visibleCaseBlocks.map(({ c, emp, cTasks, openCount, statusKey, badgeText }) => {
+                          const isOpen = !!expandedCases[c.id] || !!query.trim()
+                          const doneCount = cTasks.length - openCount
+                          return (
+                            <div
+                              key={c.id}
+                              className={
+                                'accordion-card' +
+                                (isOpen ? ' is-open' : '') +
+                                (statusKey === 'confirmed'
+                                  ? ' tone-confirmed'
                                   : statusKey === 'ready'
-                                    ? 'warn'
-                                    : ''
+                                    ? ' tone-ready'
+                                    : '')
                               }
                             >
-                              {badgeText}
-                            </Badge>
-                            <span className="accordion-chevron" aria-hidden="true">
-                              <I icon={faChevronDown} />
-                            </span>
-                          </div>
-                        </button>
-                        {isOpen && (
-                          <div className="accordion-body">
-                            {cTasks.length ? (
-                              <div className="detail-section">{tasks(cTasks)}</div>
-                            ) : (
-                              <small>Все подзадачи по приказу отсутствуют или закрыты.</small>
-                            )}
-                            {c.securityConfirmedAt && (
-                              <div className="status-banner ok">
-                                Подтверждено · {time(c.securityConfirmedAt)}
-                                {c.securityConfirmedBy ? ' · ' + c.securityConfirmedBy : ''}
+                              <button
+                                type="button"
+                                className="accordion-head"
+                                aria-expanded={isOpen}
+                                onClick={() => setExpandedCases((prev) => ({ ...prev, [c.id]: !prev[c.id] }))}
+                              >
+                                <div className="accordion-title">
+                                  <strong>{emp?.name ?? name(c.person)}</strong>
+                                  <small>
+                                    {[
+                                      emp?.number,
+                                      emp?.job,
+                                      'Приказ ' + c.order,
+                                      cTasks.length ? `Задачи: ${doneCount}/${cTasks.length}` : 'Без подзадач',
+                                    ]
+                                      .filter(Boolean)
+                                      .join(' · ')}
+                                  </small>
+                                </div>
+                                <div className="accordion-meta">
+                                  <Badge
+                                    tone={
+                                      statusKey === 'confirmed'
+                                        ? 'ok'
+                                        : statusKey === 'ready'
+                                          ? 'warn'
+                                          : ''
+                                    }
+                                  >
+                                    {badgeText}
+                                  </Badge>
+                                  <span className="accordion-chevron" aria-hidden="true">
+                                    <I icon={faChevronDown} />
+                                  </span>
+                                </div>
+                              </button>
+                              {isOpen && (
+                                <div className="accordion-body">
+                                  {cTasks.length ? (
+                                    <div className="detail-section">{tasks(cTasks)}</div>
+                                  ) : (
+                                    <small>Все подзадачи по приказу отсутствуют или закрыты.</small>
+                                  )}
+                                  {c.securityConfirmedAt && (
+                                    <div className="status-banner ok">
+                                      Подтверждено · {time(c.securityConfirmedAt)}
+                                      {c.securityConfirmedBy ? ' · ' + c.securityConfirmedBy : ''}
+                                    </div>
+                                  )}
+                                </div>
+                              )}
+                              {statusKey === 'ready' && (
+                                <div className="accordion-footer">
+                                  <small>Все задачи закрыты — требуется подтверждение службы ИБ.</small>
+                                  <button
+                                    type="button"
+                                    className="primary"
+                                    disabled={busy}
+                                    onClick={() => void send('cases/' + c.id + '/confirm-security', {})}
+                                  >
+                                    Подтвердить выполнение
+                                  </button>
+                                </div>
+                              )}
+                              {!isOpen && statusKey === 'confirmed' && c.securityConfirmedAt && (
+                                <div className="accordion-footer">
+                                  <small>
+                                    Подтверждено · {time(c.securityConfirmedAt)}
+                                    {c.securityConfirmedBy ? ' · ' + c.securityConfirmedBy : ''}
+                                  </small>
+                                </div>
+                              )}
+                            </div>
+                          )
+                        })}
+                        {orphanTasks.length > 0 && taskFilter !== 'confirmed' && (
+                          <div className="accordion-card is-open">
+                            <div className="accordion-head">
+                              <div className="accordion-title">
+                                <strong>Прочие задачи (без привязки к приказу)</strong>
+                                <small>{`Задач: ${orphanTasks.length}`}</small>
                               </div>
-                            )}
-                          </div>
-                        )}
-                        {statusKey === 'ready' && (
-                          <div className="accordion-footer">
-                            <small>Все задачи закрыты — требуется подтверждение службы ИБ.</small>
-                            <button
-                              type="button"
-                              className="primary"
-                              disabled={busy}
-                              onClick={() => void send('cases/' + c.id + '/confirm-security', {})}
-                            >
-                              Подтвердить выполнение
-                            </button>
-                          </div>
-                        )}
-                        {!isOpen && statusKey === 'confirmed' && c.securityConfirmedAt && (
-                          <div className="accordion-footer">
-                            <small>
-                              Подтверждено · {time(c.securityConfirmedAt)}
-                              {c.securityConfirmedBy ? ' · ' + c.securityConfirmedBy : ''}
-                            </small>
+                              <Badge tone="warn">Ожидает проверки</Badge>
+                            </div>
+                            <div className="accordion-body">
+                              <div className="detail-section">{tasks(orphanTasks)}</div>
+                            </div>
                           </div>
                         )}
                       </div>
-                    )
-                  })}
-                  {orphanTasks.length > 0 && taskFilter !== 'confirmed' && (
-                    <div className="accordion-card is-open">
-                      <div className="accordion-head">
-                        <div className="accordion-title">
-                          <strong>Прочие задачи (без привязки к приказу)</strong>
-                          <small>{`Задач: ${orphanTasks.length}`}</small>
-                        </div>
-                        <Badge tone="warn">Ожидает проверки</Badge>
-                      </div>
-                      <div className="accordion-body">
-                        <div className="detail-section">{tasks(orphanTasks)}</div>
-                      </div>
-                    </div>
-                  )}
-                </div>
-              ) : (
-                <Empty>
-                  {caseBlocks.length
-                    ? 'Нет задач, подходящих под выбранный фильтр'
-                    : 'Все задачи при увольнении закрыты'}
-                </Empty>
-              )}
-            </Panel>
-            <Panel title="Контроль сроков">
-              {expiring.map((e) => (
-                <Item key={e.id} title={e.name} text={'Личная ЭП · по ' + date(e.cert)}>
-                  <Badge>{expiry(e.cert)}</Badge>
-                  <button
-                    onClick={() => {
-                      setAnchor(undefined)
-                      go('employees', e.id)
-                    }}
-                  >
-                    Карточка
-                  </button>
-                </Item>
-              ))}
-              {powers.map((p) => (
-                <Item key={p.id} title={name(p.person)} text={p.id + ' · по ' + date(p.until_date)}>
-                  <Badge>{state(p)}</Badge>
-                  <button onClick={() => setPowerModalId(p.id)}>Подробнее</button>
-                </Item>
-              ))}
-              {!expiring.length && !powers.length && <Empty>В ближайшие 30 дней сроки не истекают</Empty>}
-            </Panel>
-          </>
+                    ) : (
+                      <Empty>
+                        {caseBlocks.length
+                          ? 'Нет задач, подходящих под выбранный фильтр'
+                          : 'Все задачи при увольнении закрыты'}
+                      </Empty>
+                    )}
+                  </Panel>
+                </>
+              )
+            }}
+          />
         )
       }
     }
   }
   function pageActions() {
+    if (tab === 'sign' && director)
+      return (
+        <div className="actions">
+          <span className="cmd-fns-pill" title="Текущий статус шлюза ФНС">
+            <span
+              className={'cmd-dot ' + (d.fnsMode === 'online' ? 'ok' : 'bad')}
+              aria-hidden="true"
+            />
+            {d.fnsMode === 'online'
+              ? 'ФНС на связи'
+              : d.fnsMode === 'offline'
+                ? 'ФНС недоступна'
+                : 'Ответ потерян'}
+          </span>
+          <button className="primary" onClick={() => newMandate()}>
+            <I icon={faPlus} />
+            Выдать МЧД сотруднику
+          </button>
+        </div>
+      )
+    if (tab === 'dashboard' && isHr)
+      return (
+        <div className="actions">
+          <button onClick={() => newMandate()}>
+            <I icon={faPlus} />
+            Оформить МЧД
+          </button>
+          <button className="primary" onClick={() => newEmployee()}>
+            <I icon={faPlus} />
+            Принять сотрудника
+          </button>
+        </div>
+      )
     if (tab === 'control' && security)
       return (
         <div className="actions">
@@ -2656,7 +2590,7 @@ function Portal({ user, onLock }: { user: User; onLock: () => void }) {
     }
     void send(form.path, body, form.version)
   }
-  const showBack = !!arg || (!['employees', 'sign', 'control', 'seals'].includes(tab) && tab !== home)
+  const showBack = !!arg || (!['dashboard', 'employees', 'sign', 'control', 'seals'].includes(tab) && tab !== home)
   const clearForm = () => {
     setForm(undefined)
     setError('')
