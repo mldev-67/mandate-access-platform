@@ -207,6 +207,7 @@ pub async fn apply(db: &mut PgConnection, u: &User, path: &[&str], v: &V) -> Res
             let starts = field(v, "starts", 48)?
                 .parse::<chrono::DateTime<Utc>>()
                 .map_err(|_| invalid())?;
+            crate::commands::valid_year(chrono::Datelike::year(&starts))?;
             let minutes = v["minutes"].as_i64().ok_or_else(invalid)?;
             require(
                 starts > Utc::now()

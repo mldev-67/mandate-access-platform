@@ -62,10 +62,17 @@ fn revision(v: &V) -> Result<i32> {
         .filter(|n| *n > 0)
         .ok_or_else(invalid)
 }
+pub(crate) fn valid_year(year: i32) -> Result<()> {
+    require(
+        (2000..=2100).contains(&year),
+        Error(422, "Укажите корректный год (4 цифры, 2000–2100)"),
+    )
+}
 fn until(v: &V) -> Result<NaiveDate> {
     let d = field(v, "until")?
         .parse::<NaiveDate>()
         .map_err(|_| invalid())?;
+    valid_year(chrono::Datelike::year(&d))?;
     require(d >= Utc::now().date_naive(), invalid())?;
     Ok(d)
 }
@@ -134,7 +141,9 @@ fn command_name(parts: &[&str]) -> &'static str {
         ["fns"] => "Настройка имитатора ФНС",
         ["mandates"] => "Заявка на МЧД",
         ["mandates", _, "resubmit"] => "Повторная подача заявки на МЧД",
+        ["mandates", _, "withdraw"] => "Отзыв заявки на МЧД",
         ["mandates", _, "return"] => "Возврат заявки на МЧД",
+        ["mandates", _, "reject"] => "Отказ в выдаче МЧД",
         ["mandates", _, _] => "Проверка заявки на МЧД",
         ["powers", _, "sign"] => "Подписание МЧД",
         ["powers", _, "reject"] => "Возврат МЧД",
@@ -244,7 +253,7 @@ async fn apply(
     let org = &u.org;
     let actor = &u.login;
     // Cross-entity legal link allows ONLY reviewing mandate requests of the linked client.
-    if u.via_legal_link && !matches!(path, ["mandates", _, "approve" | "return"]) {
+    if u.via_legal_link && !matches!(path, ["mandates", _, "approve" | "return" | "reject"]) {
         return Err(denied());
     }
     match path {
@@ -407,6 +416,7 @@ async fn apply(
             let leave_until: Option<NaiveDate> = match v["until"].as_str().map(str::trim) {
                 Some(s) if !s.is_empty() => {
                     let d = s.parse::<NaiveDate>().map_err(|_| invalid())?;
+                    valid_year(chrono::Datelike::year(&d))?;
                     require(d >= Utc::now().date_naive(), invalid())?;
                     Some(d)
                 }
@@ -760,7 +770,9 @@ async fn apply(
             let reason = field(v, "reasonCode")?;
             let when = match v["effectiveAt"].as_str() {
                 Some(s) if !s.is_empty() => {
-                    s.parse::<chrono::DateTime<Utc>>().map_err(|_| invalid())?
+                    let dt = s.parse::<chrono::DateTime<Utc>>().map_err(|_| invalid())?;
+                    valid_year(chrono::Datelike::year(&dt))?;
+                    dt
                 }
                 _ => Utc::now(),
             };
@@ -875,15 +887,17 @@ async fn apply(
                 }
             }
             let target_person: String = if let Some(id) = path.get(1) {
-                let mp: String = scalar(
-                    "SELECT person FROM mandate_request WHERE org=$1 AND id=$2 AND stage='returned'",
+                let (mp, submitted_by): (String, Option<String>) = sqlx::query_as(
+                    "SELECT person, submitted_by FROM mandate_request WHERE org=$1 AND id=$2 AND stage='returned'",
                 )
                 .bind(org)
                 .bind(id)
                 .fetch_one(&mut *db)
                 .await?;
                 require(
-                    mp == u.person || matches!(u.role.as_str(), "director" | "hr"),
+                    mp == u.person
+                        || submitted_by.as_deref() == Some(actor)
+                        || matches!(u.role.as_str(), "director" | "hr"),
                     denied(),
                 )?;
                 mp
@@ -924,7 +938,7 @@ async fn apply(
                 scalar(
                     "UPDATE mandate_request SET stage='legal',scope=$1,reason=$2,until_date=$3,exclusions=coalesce($7,exclusions),
                         operator=NULL,counsel=NULL,counsel_org=NULL,counsel_dept=NULL,comment=NULL,revision=revision+1
-                        WHERE org=$4 AND id=$5 AND (person=$6 OR $8) AND stage='returned' RETURNING id",
+                        WHERE org=$4 AND id=$5 AND (person=$6 OR submitted_by=$9 OR $8) AND stage='returned' RETURNING id",
                 )
                 .bind(scope)
                 .bind(reason)
@@ -934,12 +948,13 @@ async fn apply(
                 .bind(&u.person)
                 .bind(exclusions)
                 .bind(matches!(u.role.as_str(), "director" | "hr"))
+                .bind(actor)
                 .fetch_one(&mut *db)
                 .await?
             } else {
                 scalar(
-                    "INSERT INTO mandate_request(org,person,scope,reason,until_date,exclusions)
-                        VALUES($1,$2,$3,$4,$5,$6) RETURNING id",
+                    "INSERT INTO mandate_request(org,person,scope,reason,until_date,exclusions,submitted_by,submitted_role)
+                        VALUES($1,$2,$3,$4,$5,$6,$7,$8) RETURNING id",
                 )
                 .bind(org)
                 .bind(&target_person)
@@ -947,6 +962,8 @@ async fn apply(
                 .bind(reason)
                 .bind(end)
                 .bind(exclusions)
+                .bind(actor)
+                .bind(&u.role)
                 .fetch_one(&mut *db)
                 .await?
             };
@@ -971,7 +988,66 @@ async fn apply(
             done("Заявка направлена юристу компании", &id)
         }
         ["mandates", _, "forward" | "generate"] => Err(denied()),
-        ["mandates", req, action @ ("approve" | "return")] => {
+        ["mandates", req, "withdraw"] => {
+            require(!u.via_legal_link, denied())?;
+            let (person, submitted_by, stage, scope): (String, Option<String>, String, String) =
+                sqlx::query_as(
+                    "SELECT person, submitted_by, stage, scope FROM mandate_request
+                      WHERE org=$1 AND id=$2 AND stage IN ('legal', 'returned') AND power IS NULL
+                      FOR UPDATE",
+                )
+                .bind(org)
+                .bind(req)
+                .fetch_optional(&mut *db)
+                .await?
+                .ok_or(Error(409, "Заявку нельзя отозвать на этом этапе"))?;
+            require(
+                person == u.person || submitted_by.as_deref() == Some(actor),
+                denied(),
+            )?;
+            let comment = match v["comment"].as_str().map(str::trim) {
+                Some(s) if !s.is_empty() => {
+                    require(
+                        s.chars().count() <= 300 && !s.chars().any(char::is_control),
+                        invalid(),
+                    )?;
+                    s
+                }
+                _ => "Отозвана заявителем",
+            };
+            q(
+                "UPDATE mandate_request SET stage='cancelled',comment=$3,revision=revision+1
+               WHERE org=$1 AND id=$2",
+            )
+            .bind(org)
+            .bind(req)
+            .bind(comment)
+            .execute(&mut *db)
+            .await?;
+            if stage == "legal" {
+                let holder_name: String =
+                    scalar("SELECT name FROM employee WHERE org=$1 AND id=$2")
+                        .bind(org)
+                        .bind(&person)
+                        .fetch_one(&mut *db)
+                        .await?;
+                let body = format!("{holder_name} · {scope}: {comment}");
+                emit_notice(
+                    db,
+                    org,
+                    None,
+                    Some("legal"),
+                    "Заявка на МЧД отозвана",
+                    &body,
+                    "mandate",
+                    Some("mandates"),
+                    Some(req),
+                )
+                .await?;
+            }
+            done("Заявка на МЧД отозвана", req)
+        }
+        ["mandates", req, action @ ("approve" | "return" | "reject")] => {
             u.allow(&["legal"])?;
             // Reject any attempt to substitute the principal organization via payload.
             for k in ["org", "principal", "company"] {
@@ -980,7 +1056,7 @@ async fn apply(
                 }
             }
             let r = q(
-                "SELECT person,until_date,exclusions FROM mandate_request WHERE org=$1 AND id=$2
+                "SELECT person,until_date,exclusions,submitted_by FROM mandate_request WHERE org=$1 AND id=$2
                      AND stage='legal' AND power IS NULL AND revision=$3 FOR UPDATE",
             )
             .bind(org)
@@ -990,6 +1066,7 @@ async fn apply(
             .await?
             .ok_or(Error(409, "Этап или версия заявки изменились"))?;
             let person: &str = r.get("person");
+            let submitted_by: Option<String> = r.get("submitted_by");
             require(
                 person != u.person,
                 Error(
@@ -1011,7 +1088,7 @@ async fn apply(
                     .execute(&mut *db)
                     .await?;
                 emit_notice(
-                    db,
+                    &mut *db,
                     org,
                     Some(person),
                     None,
@@ -1022,7 +1099,53 @@ async fn apply(
                     Some(req),
                 )
                 .await?;
+                notify_submitter(
+                    db,
+                    org,
+                    person,
+                    submitted_by.as_deref(),
+                    "Заявка на МЧД возвращена",
+                    comment,
+                    req,
+                )
+                .await?;
                 return done("Заявка возвращена сотруднику", req);
+            }
+            if *action == "reject" {
+                let comment = field(v, "comment")?;
+                remember_return(db, u, req, comment).await?;
+                q("UPDATE mandate_request SET stage='cancelled',counsel=$2,counsel_org=$3,counsel_dept=$4,comment=$5,revision=revision+1
+                   WHERE id=$1")
+                    .bind(req)
+                    .bind(actor)
+                    .bind(&u.home_org)
+                    .bind(&u.legal_dept)
+                    .bind(comment)
+                    .execute(&mut *db)
+                    .await?;
+                emit_notice(
+                    &mut *db,
+                    org,
+                    Some(person),
+                    None,
+                    "Юрист отказал в выдаче МЧД",
+                    comment,
+                    "mandate",
+                    Some("mandates"),
+                    Some(req),
+                )
+                .await?;
+                notify_submitter(
+                    db,
+                    org,
+                    person,
+                    submitted_by.as_deref(),
+                    "Юрист отказал в выдаче МЧД",
+                    comment,
+                    req,
+                )
+                .await?;
+                return done("Отказано в выдаче МЧД", req);
             }
             let end: NaiveDate = r.get("until_date");
             require(
@@ -1660,6 +1783,40 @@ async fn office(db: &mut PgConnection, u: &User, path: &[&str], v: &V) -> Result
     }
 }
 
+async fn notify_submitter(
+    db: &mut PgConnection,
+    org: &str,
+    holder: &str,
+    submitted_by: Option<&str>,
+    title: &str,
+    body: &str,
+    req: &str,
+) -> Result<()> {
+    if let Some(sub_login) = submitted_by
+        && let Some(sub_person) =
+            scalar::<_, String>("SELECT id FROM employee WHERE org=$1 AND login=$2 LIMIT 1")
+                .bind(org)
+                .bind(sub_login)
+                .fetch_optional(&mut *db)
+                .await?
+        && sub_person != holder
+    {
+        emit_notice(
+            db,
+            org,
+            Some(&sub_person),
+            None,
+            title,
+            body,
+            "mandate",
+            Some("mandates"),
+            Some(req),
+        )
+        .await?;
+    }
+    Ok(())
+}
+
 async fn remember_return(db: &mut PgConnection, u: &User, id: &str, comment: &str) -> Result<()> {
     q(
         "INSERT INTO mandate_return(mandate,revision,org,reviewer,comment,previous_version)
@@ -1841,7 +1998,28 @@ mod tests {
             command_name(&["shipment", "private-text"]),
             "Обработка поставки"
         );
+        assert_eq!(
+            command_name(&["mandates", "private-id", "withdraw"]),
+            "Отзыв заявки на МЧД"
+        );
+        assert_eq!(
+            command_name(&["mandates", "private-id", "reject"]),
+            "Отказ в выдаче МЧД"
+        );
         assert_eq!(command_name(&["private-route"]), "Команда портала");
+    }
+    #[test]
+    fn until_rejects_out_of_range_years() {
+        for bad in ["20260-01-01", "202600-01-01", "1999-12-31", "2101-01-01"] {
+            assert!(
+                matches!(until(&json!({"until": bad})), Err(Error(422, _))),
+                "expected 422 for {bad}"
+            );
+        }
+        let ok = (Utc::now().date_naive() + chrono::Duration::days(7))
+            .format("%Y-%m-%d")
+            .to_string();
+        assert!(until(&json!({"until": ok})).is_ok());
     }
     #[test]
     fn dismissal_requires_the_exact_employee_number() {

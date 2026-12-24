@@ -116,6 +116,9 @@ export type Mandate = {
   counsel_org?: string | null
   counsel_dept?: string | null
   exclusions?: string | null
+  submittedBy?: string | null
+  submittedRole?: string | null
+  submittedByName?: string | null
 }
 export type Seal = {
   id: string

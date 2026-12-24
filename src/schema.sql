@@ -422,3 +422,12 @@ ALTER TABLE dismissal ADD COLUMN IF NOT EXISTS director_rejected_by text;
 ALTER TABLE dismissal ADD COLUMN IF NOT EXISTS director_reject_reason text;
 UPDATE dismissal SET director_approved_at = created, director_approved_by = 'legacy'
  WHERE director_approved_at IS NULL AND cancelled IS NULL;
+
+-- Track who submitted each mandate request (supports HR/director filing on behalf of employees).
+ALTER TABLE mandate_request ADD COLUMN IF NOT EXISTS submitted_by text;
+ALTER TABLE mandate_request ADD COLUMN IF NOT EXISTS submitted_role text;
+UPDATE mandate_request m
+   SET submitted_by = e.login,
+       submitted_role = e.role
+  FROM employee e
+ WHERE e.org = m.org AND e.id = m.person AND m.submitted_by IS NULL;

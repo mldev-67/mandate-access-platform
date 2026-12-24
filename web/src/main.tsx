@@ -110,7 +110,7 @@ const navigation: Record<string, Tab[]> = {
   manager: ['team', 'access', 'office', 'mandates'],
   hr: ['dashboard', 'employees', 'seals', 'cases', 'powers', 'mandates'],
   director: ['sign', 'cases', 'powers', 'mandates', 'shipment'],
-  security: ['control', 'access', 'devices', 'employees', 'powers', 'seals', 'cases', 'events', 'mandates'],
+  security: ['control', 'me', 'access', 'devices', 'employees', 'powers', 'seals', 'cases', 'events', 'mandates'],
   it: ['tickets', 'equipment', 'mandates'],
   legal: ['mandates'],
   employee: basic,
@@ -900,6 +900,19 @@ function Portal({ user, onLock }: { user: User; onLock: () => void }) {
     const fullHolder = d.employees.find((e) => e.id === p.person)
     const holder = fullHolder ?? d.people.find((e) => e.id === p.person)
     const isDocument = 'version' in p
+    const hasSubmitter = !!(
+      request &&
+      (request.submittedRole || request.submittedBy || request.submittedByName)
+    )
+    const submitterRoleLabel = request?.submittedRole
+      ? (roles[request.submittedRole] ?? request.submittedRole)
+      : ''
+    const submitterName = request?.submittedByName || request?.submittedBy || ''
+    const isSelfSubmit = !!(
+      request &&
+      request.submittedByName &&
+      request.submittedByName === name(request.person)
+    )
     return (
       <>
         <Item
@@ -908,6 +921,9 @@ function Portal({ user, onLock }: { user: User; onLock: () => void }) {
             .filter(Boolean)
             .join(' · ')}
         >
+          {request?.submittedRole && (
+            <Badge tone="neutral">{`Подал: ${submitterRoleLabel}`}</Badge>
+          )}
           <Badge>{isDocument ? state(p) : (status[p.status] ?? 'На проверке')}</Badge>
         </Item>
         <div className="facts">
@@ -938,6 +954,15 @@ function Portal({ user, onLock }: { user: User; onLock: () => void }) {
             <div>
               <small>Дата заявки</small>
               <b>{date(p.created)}</b>
+            </div>
+          )}
+          {hasSubmitter && (
+            <div>
+              <small>Подал заявку</small>
+              <b>
+                {[submitterRoleLabel, submitterName].filter(Boolean).join(' · ')}
+                {isSelfSubmit ? ' (сам сотрудник)' : ''}
+              </b>
             </div>
           )}
           {isDocument && p.receipt && (
@@ -1464,7 +1489,8 @@ function Portal({ user, onLock }: { user: User; onLock: () => void }) {
     )
   }
   const awaiting = (m: Mandate) =>
-    (legal && m.stage === 'legal') || (m.person === person && m.stage === 'returned')
+    (legal && m.stage === 'legal') ||
+    ((m.person === person || m.submittedBy === user.login || director || isHr) && m.stage === 'returned')
   const mandates = d.mandates
     .filter((m) => !['active', 'revoked', 'cancelled'].includes(m.status) && m.stage !== 'cancelled')
     .slice()
@@ -1506,6 +1532,23 @@ function Portal({ user, onLock }: { user: User; onLock: () => void }) {
             <div className="actions">
               <button
                 type="button"
+                className="danger"
+                onClick={() =>
+                  confirm({
+                    title: 'Отказать в заявке на МЧД',
+                    help: name(m.person) + ' · ' + org.title + ' · ' + m.scope,
+                    submit: 'Отказать',
+                    path: path + 'reject',
+                    fields: [['comment', 'Причина отказа', 'textarea']],
+                    body,
+                    danger: true,
+                  })
+                }
+              >
+                Отказать
+              </button>
+              <button
+                type="button"
                 onClick={() =>
                   confirm({
                     title: 'Вернуть на доработку',
@@ -1527,15 +1570,42 @@ function Portal({ user, onLock }: { user: User; onLock: () => void }) {
         )}
         {m.note && ['returned', 'cancelled'].includes(m.status) && (
           <p>
-            <b>Что исправить</b> · {m.note}
+            <b>{m.status === 'returned' ? 'Что исправить' : 'Причина'}</b> · {m.note}
           </p>
         )}
         <div className="actions">
-          {(m.person === person || director) && m.stage === 'returned' && (
-            <button className="primary" onClick={() => newMandate(m)}>
-              Исправить заявку
-            </button>
-          )}
+          {(m.person === person || m.submittedBy === user.login || director || isHr) &&
+            m.stage === 'returned' && (
+              <button className="primary" onClick={() => newMandate(m)}>
+                Исправить заявку
+              </button>
+            )}
+          {(m.person === person || m.submittedBy === user.login) &&
+            ['legal', 'returned'].includes(m.stage) &&
+            !m.power && (
+              <button
+                type="button"
+                className="danger"
+                onClick={() =>
+                  confirm({
+                    title: 'Отозвать заявку на МЧД',
+                    help:
+                      name(m.person) +
+                      ' · ' +
+                      org.title +
+                      ' · ' +
+                      m.scope +
+                      '. Заявка будет отменена и снята с рассмотрения.',
+                    submit: 'Отозвать заявку',
+                    path: path + 'withdraw',
+                    fields: [],
+                    danger: true,
+                  })
+                }
+              >
+                Отозвать заявку
+              </button>
+            )}
           {m.power && (director || m.person === person) && (
             <button onClick={() => go(director ? 'powers' : 'me', m.power!)}>
               {m.power} <I icon={faChevronRight} />
@@ -2692,12 +2762,18 @@ function Portal({ user, onLock }: { user: User; onLock: () => void }) {
             name={key}
             defaultValue={d.mandateTemplates?.[0]?.id ?? ''}
             onChange={(e) => {
-              const tpl = d.mandateTemplates?.find((t) => t.id === e.target.value)
               const el = e.currentTarget.form
-              if (!tpl || !el) return
+              if (!el) return
               const scopeInput = el.elements.namedItem('scope') as HTMLTextAreaElement | null
               const exclInput = el.elements.namedItem('exclusions') as HTMLTextAreaElement | null
               const untilInput = el.elements.namedItem('until') as HTMLInputElement | null
+              if (!e.target.value) {
+                if (scopeInput) scopeInput.value = ''
+                if (exclInput) exclInput.value = ''
+                return
+              }
+              const tpl = d.mandateTemplates?.find((t) => t.id === e.target.value)
+              if (!tpl) return
               if (scopeInput) scopeInput.value = tpl.scope
               if (exclInput) exclInput.value = tpl.exclusions
               if (untilInput) untilInput.value = after(tpl.days)
@@ -2741,9 +2817,25 @@ function Portal({ user, onLock }: { user: User; onLock: () => void }) {
             {...common}
             type={type}
             maxLength={100}
-            min={type === 'date' ? after(0) : type === 'number' ? 0 : undefined}
+            min={
+              type === 'date'
+                ? '2000-01-01'
+                : type === 'datetime-local'
+                  ? '2000-01-01T00:00'
+                  : type === 'number'
+                    ? 0
+                    : undefined
+            }
             max={
-              type === 'number' ? 32 : type === 'date' && form?.path === 'requests' ? after(90) : undefined
+              type === 'number'
+                ? 32
+                : type === 'date'
+                  ? form?.path === 'requests'
+                    ? after(90)
+                    : '2099-12-31'
+                  : type === 'datetime-local'
+                    ? '2099-12-31T23:59'
+                    : undefined
             }
             pattern={key === 'inn' ? '[0-9]{12}' : key === 'snils' ? '[0-9]{11}' : undefined}
           />
@@ -2769,6 +2861,26 @@ function Portal({ user, onLock }: { user: User; onLock: () => void }) {
         return
       }
       if (!text) continue
+      const inputEl = e.currentTarget.elements.namedItem(key)
+      if (
+        inputEl instanceof HTMLInputElement &&
+        (inputEl.type === 'date' || inputEl.type === 'datetime-local')
+      ) {
+        const match = /^(\d+)-(\d{2})-(\d{2})/.exec(text)
+        const year = match ? Number(match[1]) : NaN
+        const parsed = new Date(text)
+        if (
+          !match ||
+          match[1].length !== 4 ||
+          !Number.isFinite(year) ||
+          year < 2000 ||
+          year > 2100 ||
+          Number.isNaN(parsed.getTime())
+        ) {
+          setError('Укажите корректную дату с 4-значным годом (2000–2100)')
+          return
+        }
+      }
       body[key] =
         key === 'quantity' ? Number(text) : key === 'effectiveAt' ? new Date(text).toISOString() : text
     }

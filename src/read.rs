@@ -36,7 +36,10 @@ async fn legal_client_view(db: &mut PgConnection, u: &User) -> Result<V> {
     let mandates = scalar::<_, V>(
         "SELECT to_jsonb(m)-'operator' || jsonb_build_object(
             'status',coalesce(p.status,m.stage),
-            'note',coalesce(m.comment,p.receipt)
+            'note',coalesce(m.comment,p.receipt),
+            'submittedBy',m.submitted_by,
+            'submittedRole',m.submitted_role,
+            'submittedByName',(SELECT se.name FROM employee se WHERE se.org=m.org AND se.login=m.submitted_by LIMIT 1)
          )
          FROM mandate_request m LEFT JOIN power p ON m.power=p.id
          WHERE m.org=$1 ORDER BY m.created DESC",
@@ -402,7 +405,24 @@ async fn view(db: &mut PgConnection, u: &User) -> Result<V> {
     .fetch_all(&mut *db)
     .await?;
 
-    let mandates=scalar::<_,V>("select to_jsonb(m)-'operator' || jsonb_build_object('status',coalesce(p.status,m.stage),'note',coalesce(m.comment,p.receipt)) from mandate_request m left join power p on m.power=p.id where m.org=$1 and (m.person=$2 or $3) order by m.created desc").bind(&u.org).bind(&u.person).bind(u.staff()||u.role=="legal").fetch_all(&mut *db).await?;
+    let mandates = scalar::<_, V>(
+        "SELECT to_jsonb(m)-'operator' || jsonb_build_object(
+            'status',coalesce(p.status,m.stage),
+            'note',coalesce(m.comment,p.receipt),
+            'submittedBy',m.submitted_by,
+            'submittedRole',m.submitted_role,
+            'submittedByName',(SELECT se.name FROM employee se WHERE se.org=m.org AND se.login=m.submitted_by LIMIT 1)
+         )
+         FROM mandate_request m LEFT JOIN power p ON m.power=p.id
+         WHERE m.org=$1 AND (m.person=$2 OR m.submitted_by=$4 OR $3)
+         ORDER BY m.created DESC",
+    )
+    .bind(&u.org)
+    .bind(&u.person)
+    .bind(u.staff() || u.role == "legal")
+    .bind(&u.login)
+    .fetch_all(&mut *db)
+    .await?;
     let emp = if is_large {
         let emp_sql = format!(
             "SELECT jsonb_build_object(
@@ -932,6 +952,15 @@ pub async fn security_report(
     Ok(Json(json!({ "report": payload, "sha256": hash })))
 }
 
+fn parse_date_param(params: &HashMap<String, String>, key: &str) -> Result<Option<NaiveDate>> {
+    let Some(raw) = params.get(key).map(|s| s.trim()).filter(|s| !s.is_empty()) else {
+        return Ok(None);
+    };
+    let d = raw.parse::<NaiveDate>().map_err(|_| invalid())?;
+    crate::commands::valid_year(chrono::Datelike::year(&d))?;
+    Ok(Some(d))
+}
+
 // Reading a page is explicit. Polling the dashboard neither fetches the log
 // nor records a view event. The read event itself appears on the next visit.
 pub async fn events(
@@ -948,13 +977,59 @@ pub async fn events(
         return Err(denied());
     }
     let before = cursor(&params)?;
+    let q_like = params
+        .get("q")
+        .map(|s| s.trim())
+        .filter(|s| !s.is_empty())
+        .map(|s| format!("%{s}%"));
+    let actor_like = params
+        .get("actor")
+        .map(|s| s.trim())
+        .filter(|s| !s.is_empty())
+        .map(|s| format!("%{s}%"));
+    let action_like = params
+        .get("action")
+        .map(|s| s.trim())
+        .filter(|s| !s.is_empty())
+        .map(|s| format!("%{s}%"));
+    let category = match params
+        .get("category")
+        .map(|s| s.trim())
+        .filter(|s| !s.is_empty())
+    {
+        Some(c @ ("security" | "mandates" | "dismissal" | "seals" | "vpn")) => Some(c),
+        _ => None,
+    };
+    let from_dt = parse_date_param(&params, "from")?
+        .and_then(|d| d.and_hms_opt(0, 0, 0).map(|t| t.and_utc()));
+    let to_dt = parse_date_param(&params, "to")?
+        .and_then(|d| d.succ_opt())
+        .and_then(|d| d.and_hms_opt(0, 0, 0).map(|t| t.and_utc()));
     let rows = scalar::<_, V>(
         "SELECT to_jsonb(a) FROM security_log.audit a
-         WHERE org=$1 AND ($2::bigint IS NULL OR id<$2)
+         WHERE org=$1
+           AND ($2::bigint IS NULL OR id<$2)
+           AND ($3::text IS NULL OR a.action ILIKE $3 OR a.actor ILIKE $3 OR a.object ILIKE $3 OR a.id::text ILIKE $3)
+           AND ($4::text IS NULL OR a.actor ILIKE $4)
+           AND ($5::text IS NULL OR a.action ILIKE $5)
+           AND ($6::text IS NULL
+                OR ($6='security' AND (a.action ILIKE '%отказ%' OR a.action ILIKE '%попытка%' OR a.action ILIKE '%утрат%'))
+                OR ($6='mandates' AND (a.action ILIKE '%мчд%' OR a.action ILIKE '%доверен%'))
+                OR ($6='dismissal' AND (a.action ILIKE '%увольн%' OR a.action ILIKE '%приказ%' OR a.action ILIKE '%исправлен%'))
+                OR ($6='seals' AND (a.action ILIKE '%печат%' OR a.action IN ('Выдача','Возврат','Утрата')))
+                OR ($6='vpn' AND (a.action ILIKE '%vpn%' OR a.action ILIKE '%сеанс%' OR a.action ILIKE '%ключ%')))
+           AND ($7::timestamptz IS NULL OR a.created >= $7)
+           AND ($8::timestamptz IS NULL OR a.created < $8)
          ORDER BY id DESC LIMIT 100",
     )
     .bind(&u.org)
     .bind(before)
+    .bind(q_like)
+    .bind(actor_like)
+    .bind(action_like)
+    .bind(category)
+    .bind(from_dt)
+    .bind(to_dt)
     .fetch_all(&mut *db)
     .await?;
     audit(db, &u.org, &u.login, "Просмотр журнала", "Журнал событий").await?;
@@ -1163,6 +1238,20 @@ mod tests {
         for bad in ["0", "-1", "1.5", "", "9223372036854775808"] {
             query.insert("before".to_owned(), bad.to_owned());
             assert!(matches!(cursor(&query), Err(Error(422, _))));
+        }
+    }
+    #[test]
+    fn event_date_param_validates_format_and_year_range() {
+        let mut query = HashMap::new();
+        assert!(matches!(parse_date_param(&query, "from"), Ok(None)));
+        query.insert("from".to_owned(), "2026-05-01".to_owned());
+        assert!(matches!(parse_date_param(&query, "from"), Ok(Some(_))));
+        for bad in ["not-a-date", "1999-12-31", "2101-01-01", "20260-01-01"] {
+            query.insert("from".to_owned(), bad.to_owned());
+            assert!(
+                matches!(parse_date_param(&query, "from"), Err(Error(422, _))),
+                "expected 422 for {bad}"
+            );
         }
     }
 }

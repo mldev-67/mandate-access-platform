@@ -424,7 +424,13 @@ function Calendar({ org, data, send, busy }: Props) {
           <div className="actions">
             <label>
               Начало по местному времени
-              <input type="datetime-local" name="starts" required />
+              <input
+                type="datetime-local"
+                name="starts"
+                min="2020-01-01T00:00"
+                max="2099-12-31T23:59"
+                required
+              />
             </label>
             <label>
               Длительность, мин
