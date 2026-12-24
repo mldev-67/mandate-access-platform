@@ -100,6 +100,8 @@ export type Power = {
   status: string
   receipt: string | null
   version: number
+  renewal_confirmed_at?: string | null
+  renewal_confirmed_by?: string | null
 }
 export type Mandate = {
   id: string
@@ -119,6 +121,22 @@ export type Mandate = {
   submittedBy?: string | null
   submittedRole?: string | null
   submittedByName?: string | null
+  deptManager?: string | null
+  managerNote?: string | null
+  managerDecidedAt?: string | null
+  managerComment?: string | null
+  holderInfo?: {
+    name?: string
+    orgTitle?: string
+    job?: string
+    dept?: string
+    managerName?: string | null
+    workEmail?: string | null
+    workPhone?: string | null
+    activePowersCount?: number
+    revokedPowersCount?: number
+    certUntil?: string | null
+  } | null
 }
 export type Seal = {
   id: string
@@ -127,8 +145,28 @@ export type Seal = {
   lost: boolean
   seal_type?: string | null
   serial_no?: string | null
+  custody_status?: 'legal' | 'issued' | 'returned_hr' | 'missing' | 'lost'
+  requested_by?: string | null
+  requested_at?: string | null
+  received_hr_at?: string | null
+  received_hr_by?: string | null
+  legal_confirmed_at?: string | null
+  legal_confirmed_by?: string | null
+  discrepancy_note?: string | null
 }
-export type Unit = { id: string; name: string; parent: string | null; manager: string | null; employeeCount?: number }
+export type Unit = {
+  id: string
+  name: string
+  parent: string | null
+  manager: string | null
+  employeeCount?: number
+  status?: 'active' | 'disbanded'
+  disbanded_at?: string | null
+  disband_order_no?: string | null
+  disband_date?: string | null
+  disband_order_doc?: string | null
+  disband_note?: string | null
+}
 export type Data = {
   isLegalClientView?: boolean
   myContact?: { email: string | null; phone: string | null; verifiedAt?: string | null } | null
@@ -202,6 +240,9 @@ export type Data = {
   equipment: { id: string; person: string; label: string }[]
   shipment: { stage: number; received: number; stock: number; act: string }
   alerts?: AlertsState
+  hrDocuments?: any[]
+  pdChanges?: any[]
+  authorityCatalog?: any[]
 }
 export const roles: Record<string, string> = {
   hr: 'Отдел кадров',
@@ -243,7 +284,7 @@ export function employeeStatusLabel(e: Person) {
 }
 export const status: Record<string, string> = {
   legal: 'У юриста',
-  manager: 'У руководителя',
+  manager: 'У руководителя отдела',
   returned: 'На доработке',
   draft: 'На подпись',
   registering: 'Регистрация не подтверждена',
@@ -349,4 +390,11 @@ export type Dismissal = {
   directorRejectReason?: string | null
   stage?: DismissalStage
   progress?: DismissalProgress
+  form_type?: string
+  ack_status?: 'pending' | 'acknowledged' | 'refused' | 'impossible'
+  ack_note?: string | null
+  ack_at?: string | null
+  order_scan_ref?: string | null
+  original_location?: string | null
+  paper_powers_returned?: boolean
 }

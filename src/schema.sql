@@ -431,3 +431,100 @@ UPDATE mandate_request m
        submitted_role = e.role
   FROM employee e
  WHERE e.org = m.org AND e.id = m.person AND m.submitted_by IS NULL;
+
+-- MChD Manager approval stage (items 2, 4).
+ALTER TABLE mandate_request ADD COLUMN IF NOT EXISTS dept_manager text;
+ALTER TABLE mandate_request ADD COLUMN IF NOT EXISTS manager_note text;
+ALTER TABLE mandate_request ADD COLUMN IF NOT EXISTS manager_decided_at timestamptz;
+ALTER TABLE mandate_request ADD COLUMN IF NOT EXISTS manager_comment text;
+
+-- Physical seals custody & 4-step return (item 6).
+ALTER TABLE seal ADD COLUMN IF NOT EXISTS custody_status text NOT NULL DEFAULT 'legal';
+ALTER TABLE seal DROP CONSTRAINT IF EXISTS seal_custody_status_check;
+ALTER TABLE seal ADD CONSTRAINT seal_custody_status_check
+    CHECK (custody_status IN ('legal','issued','returned_hr','missing','lost'));
+ALTER TABLE seal ADD COLUMN IF NOT EXISTS requested_by text;
+ALTER TABLE seal ADD COLUMN IF NOT EXISTS requested_at timestamptz;
+ALTER TABLE seal ADD COLUMN IF NOT EXISTS received_hr_at timestamptz;
+ALTER TABLE seal ADD COLUMN IF NOT EXISTS received_hr_by text;
+ALTER TABLE seal ADD COLUMN IF NOT EXISTS legal_confirmed_at timestamptz;
+ALTER TABLE seal ADD COLUMN IF NOT EXISTS legal_confirmed_by text;
+ALTER TABLE seal ADD COLUMN IF NOT EXISTS discrepancy_note text;
+UPDATE seal SET custody_status='issued' WHERE person IS NOT NULL AND NOT lost AND custody_status='legal';
+UPDATE seal SET custody_status='lost' WHERE lost AND custody_status<>'lost';
+
+-- Power renewal confirmation for HR MChDs (item 7).
+ALTER TABLE power ADD COLUMN IF NOT EXISTS renewal_confirmed_at timestamptz;
+ALTER TABLE power ADD COLUMN IF NOT EXISTS renewal_confirmed_by text;
+
+-- Dismissal T-8 fields (item 12).
+ALTER TABLE dismissal ADD COLUMN IF NOT EXISTS form_type text NOT NULL DEFAULT 'Т-8';
+ALTER TABLE dismissal ADD COLUMN IF NOT EXISTS ack_status text NOT NULL DEFAULT 'pending';
+ALTER TABLE dismissal DROP CONSTRAINT IF EXISTS dismissal_ack_status_check;
+ALTER TABLE dismissal ADD CONSTRAINT dismissal_ack_status_check
+    CHECK (ack_status IN ('pending','acknowledged','refused','impossible'));
+ALTER TABLE dismissal ADD COLUMN IF NOT EXISTS ack_note text;
+ALTER TABLE dismissal ADD COLUMN IF NOT EXISTS ack_at timestamptz;
+ALTER TABLE dismissal ADD COLUMN IF NOT EXISTS order_scan_ref text;
+ALTER TABLE dismissal ADD COLUMN IF NOT EXISTS original_location text;
+ALTER TABLE dismissal ADD COLUMN IF NOT EXISTS paper_powers_returned boolean NOT NULL DEFAULT false;
+
+-- HR documents / КЭДО metadata & safe file references (items 5, 8, 10, 12).
+CREATE TABLE IF NOT EXISTS hr_document(
+    id text PRIMARY KEY DEFAULT gen_random_uuid()::text,
+    org text NOT NULL REFERENCES org(id),
+    person text,
+    category text NOT NULL CHECK (category IN ('hire_scan','employment_contract','pd_change','dismissal_order','unit_disband_order','order','other')),
+    title text NOT NULL,
+    doc_number text,
+    file_name text,
+    storage_location text,
+    status text NOT NULL DEFAULT 'draft',
+    employee_signed_at timestamptz,
+    employer_signed_at timestamptz,
+    employer_signer text,
+    verified_by text,
+    verified_at timestamptz,
+    note text,
+    created_by text,
+    created_at timestamptz NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS hr_document_org_cat ON hr_document(org, category, created_at DESC);
+
+-- Personal data change requests & АДВ-2 tracking (item 9).
+CREATE TABLE IF NOT EXISTS pd_change_request(
+    id text PRIMARY KEY DEFAULT gen_random_uuid()::text,
+    org text NOT NULL REFERENCES org(id),
+    person text NOT NULL REFERENCES employee(id),
+    field_name text NOT NULL,
+    new_value text NOT NULL,
+    reason text NOT NULL,
+    scan_ref text,
+    status text NOT NULL DEFAULT 'pending' CHECK (status IN ('pending','clarify','approved','rejected')),
+    hr_comment text,
+    adv2_required boolean NOT NULL DEFAULT false,
+    adv2_status text CHECK (adv2_status IN ('none','submitted','done')),
+    adv2_note text,
+    reviewed_by text,
+    reviewed_at timestamptz,
+    created_at timestamptz NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS pd_change_org_created ON pd_change_request(org, created_at DESC);
+
+-- Authority catalog proposed by Legal, approved by Director (item 11).
+CREATE TABLE IF NOT EXISTS authority_catalog(
+    id text PRIMARY KEY DEFAULT gen_random_uuid()::text,
+    org text NOT NULL REFERENCES org(id),
+    title text NOT NULL,
+    scope text NOT NULL,
+    allowed_actions text,
+    doc_categories text,
+    exclusions text,
+    basis text,
+    status text NOT NULL DEFAULT 'pending_director' CHECK (status IN ('pending_director','active','rejected')),
+    proposed_by text,
+    approved_by text,
+    approved_at timestamptz,
+    created_at timestamptz NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS authority_catalog_org_status ON authority_catalog(org, status, created_at DESC);

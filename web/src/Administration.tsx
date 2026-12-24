@@ -78,14 +78,35 @@ export function Database({ data }: { data: Data }) {
   )
 }
 
-export function Accounts({ data, confirm }: Props) {
+export function Accounts({ data, confirm, role }: Props & { role?: string }) {
   const accounts = data.admin?.accounts ?? []
+  const canReset2fa = role === 'sysadmin' || role === 'security'
   return (
     <Panel title="Сеансы портала">
       {accounts.length ? (
         accounts.map((a) => (
           <Item key={a.id} title={a.name} text={a.login + ' · Открытых сеансов — ' + a.sessions}>
             <Badge>{a.active ? 'В штате' : 'Вне штата'}</Badge>
+            {canReset2fa && (
+              <button
+                onClick={() =>
+                  confirm({
+                    title: 'Сбросить 2FA?',
+                    help:
+                      a.name +
+                      ' · ' +
+                      a.login +
+                      '. Перед сбросом убедитесь, что личность сотрудника проверена (лично или через отдел кадров). Действие фиксируется в журнале аудита.',
+                    path: 'accounts/' + a.id + '/reset-2fa',
+                    fields: [],
+                    submit: 'Сбросить 2FA',
+                    danger: true,
+                  })
+                }
+              >
+                Сбросить 2FA
+              </button>
+            )}
             {a.manageable && a.sessions > 0 && (
               <button
                 className="danger"
@@ -168,7 +189,7 @@ export function UnitField({
   name: string
   value?: string
 }) {
-  const units = data.admin?.units ?? []
+  const units = (data.admin?.units ?? []).filter((u) => u.status !== 'disbanded')
   const current = form?.path.match(/^units\/([^/]+)\/edit$/)?.[1]
   const parent = name === 'parent',
     manager = name === 'manager'
@@ -189,7 +210,7 @@ export function UnitField({
 
 export function Transfer({ data, employee: e, confirm }: Props & { employee: Person }) {
   if (e.role !== 'employee' || !e.active || e.fired) return null
-  const units = data.admin?.units ?? []
+  const units = (data.admin?.units ?? []).filter((u) => u.status !== 'disbanded')
   if (!units.length) return null
   return (
     <button
@@ -277,7 +298,7 @@ export function Organization({
   open,
 }: Props & { org: Org; open?: (id: string) => void }) {
   const [expanded, setExpanded] = useState<string[]>([])
-  const units = data.admin?.units ?? []
+  const units = (data.admin?.units ?? []).filter((u) => u.status !== 'disbanded')
   const hr = org.role === 'hr'
   const render = (u: Unit, parents: string[]): React.ReactNode => {
     if (parents.includes(u.id)) return null
@@ -298,30 +319,50 @@ export function Organization({
             <FontAwesomeIcon icon={show ? faChevronDown : faChevronRight} />
             <span>
               <b>{u.name}</b>
-              <small>{manager ? 'Руководитель · ' + manager.name : 'Руководитель не назначен'}</small>
+              <small>
+                {u.status === 'disbanded'
+                  ? [
+                      'Расформировано',
+                      u.disband_order_no ? 'Приказ № ' + u.disband_order_no : null,
+                      u.disband_date ? 'от ' + u.disband_date : null,
+                      u.disband_order_doc ? u.disband_order_doc : null,
+                      u.disband_note ? u.disband_note : null,
+                    ]
+                      .filter(Boolean)
+                      .join(' · ')
+                  : manager
+                    ? 'Руководитель · ' + manager.name
+                    : 'Руководитель не назначен'}
+              </small>
             </span>
           </button>
+          {u.status === 'disbanded' && <Badge tone="neutral">Расформировано</Badge>}
           <small>Сотрудников · {count}</small>
-          {hr && (
+          {hr && u.status !== 'disbanded' && (
             <div className="actions">
               <button onClick={() => confirm(editUnit(u))}>Изменить</button>
               <button
                 className="danger"
                 onClick={() =>
                   confirm({
-                    title: 'Удалить подразделение «' + u.name + '»?',
+                    title: 'Расформировать подразделение «' + u.name + '» по приказу',
                     help:
                       count > 0 || children.length > 0
-                        ? 'Подразделение содержит сотрудников или дочерние подразделения. Сначала переведите сотрудников и перенесите вложенные отделы.'
-                        : 'Подразделение будет удалено из структуры компании.',
-                    path: 'units/' + u.id + '/delete',
-                    fields: [],
-                    submit: 'Удалить',
+                        ? 'Внимание: в подразделении есть сотрудники или дочерние подразделения. История подразделения сохранится в архиве структуры.'
+                        : 'Подразделение будет переведено в статус «Расформировано» с сохранением истории.',
+                    path: 'units/' + u.id + '/disband',
+                    fields: [
+                      ['orderNo', 'Номер приказа'],
+                      ['disbandDate', 'Дата расформирования', 'date'],
+                      ['orderDoc', 'Реквизиты / ссылка на приказ'],
+                      ['note', 'Примечание (необязательно)', 'textarea'],
+                    ],
+                    submit: 'Расформировать',
                     danger: true,
                   })
                 }
               >
-                Удалить
+                Расформировать по приказу
               </button>
             </div>
           )}

@@ -39,7 +39,11 @@ async fn legal_client_view(db: &mut PgConnection, u: &User) -> Result<V> {
             'note',coalesce(m.comment,p.receipt),
             'submittedBy',m.submitted_by,
             'submittedRole',m.submitted_role,
-            'submittedByName',(SELECT se.name FROM employee se WHERE se.org=m.org AND se.login=m.submitted_by LIMIT 1)
+            'submittedByName',(SELECT se.name FROM employee se WHERE se.org=m.org AND se.login=m.submitted_by LIMIT 1),
+            'deptManager',m.dept_manager,
+            'managerNote',m.manager_note,
+            'managerDecidedAt',m.manager_decided_at,
+            'managerComment',m.manager_comment
          )
          FROM mandate_request m LEFT JOIN power p ON m.power=p.id
          WHERE m.org=$1 ORDER BY m.created DESC",
@@ -148,6 +152,9 @@ async fn legal_client_view(db: &mut PgConnection, u: &User) -> Result<V> {
         "shipment": {"stage": 0, "stock": 0, "received": null, "act": null},
         "offices": [],
         "myContact": null,
+        "hrDocuments": [],
+        "pdChanges": [],
+        "authorityCatalog": [],
         "alerts": {"items": [], "unread": 0},
         "self": u.person
     }))
@@ -405,22 +412,57 @@ async fn view(db: &mut PgConnection, u: &User) -> Result<V> {
     .fetch_all(&mut *db)
     .await?;
 
+    let is_manager = u.role == "manager";
+    let can_see_holder_info = matches!(
+        u.role.as_str(),
+        "legal" | "director" | "manager" | "hr" | "security"
+    );
     let mandates = scalar::<_, V>(
         "SELECT to_jsonb(m)-'operator' || jsonb_build_object(
             'status',coalesce(p.status,m.stage),
             'note',coalesce(m.comment,p.receipt),
             'submittedBy',m.submitted_by,
             'submittedRole',m.submitted_role,
-            'submittedByName',(SELECT se.name FROM employee se WHERE se.org=m.org AND se.login=m.submitted_by LIMIT 1)
+            'submittedByName',(SELECT se.name FROM employee se WHERE se.org=m.org AND se.login=m.submitted_by LIMIT 1),
+            'deptManager',m.dept_manager,
+            'managerNote',m.manager_note,
+            'managerDecidedAt',m.manager_decided_at,
+            'managerComment',m.manager_comment,
+            'holderInfo',CASE WHEN $6 THEN (
+                SELECT jsonb_build_object(
+                    'name', he.name,
+                    'orgTitle', (SELECT o.title FROM org o WHERE o.id=m.org),
+                    'job', he.job,
+                    'dept', he.dept,
+                    'managerName', (SELECT mgr.name FROM employee mgr WHERE mgr.org=he.org AND mgr.id=he.manager_id),
+                    'workEmail', (SELECT nc.mailbox FROM notice_contact nc WHERE nc.person=he.id AND nc.disabled_at IS NULL),
+                    'workPhone', (SELECT nc.phone FROM notice_contact nc WHERE nc.person=he.id AND nc.disabled_at IS NULL),
+                    'activePowersCount', (SELECT count(*) FROM power hp WHERE hp.org=he.org AND hp.person=he.id AND hp.status='active' AND hp.until_date>=current_date),
+                    'revokedPowersCount', (SELECT count(*) FROM power hp WHERE hp.org=he.org AND hp.person=he.id AND hp.status IN ('revoked','cancelled')),
+                    'certUntil', he.cert
+                )
+                FROM employee he WHERE he.org=m.org AND he.id=m.person
+            ) END
          )
          FROM mandate_request m LEFT JOIN power p ON m.power=p.id
-         WHERE m.org=$1 AND (m.person=$2 OR m.submitted_by=$4 OR $3)
+         WHERE m.org=$1 AND (
+            m.person=$2
+            OR m.submitted_by=$4
+            OR $3
+            OR ($5 AND (
+                EXISTS(SELECT FROM employee_supervisor s WHERE s.org=m.org AND s.supervisor=$2 AND s.person=m.person)
+                OR EXISTS(SELECT FROM employee target JOIN employee mgr ON mgr.org=target.org
+                          WHERE target.org=m.org AND target.id=m.person AND mgr.id=$2 AND target.dept=mgr.dept)
+            ))
+         )
          ORDER BY m.created DESC",
     )
     .bind(&u.org)
     .bind(&u.person)
     .bind(u.staff() || u.role == "legal")
     .bind(&u.login)
+    .bind(is_manager)
+    .bind(can_see_holder_info)
     .fetch_all(&mut *db)
     .await?;
     let emp = if is_large {
@@ -514,30 +556,58 @@ async fn view(db: &mut PgConnection, u: &User) -> Result<V> {
              'syncStatus',o.sync_status, 'attempts',coalesce(o.tries,0),
              'nextAttempt',CASE WHEN o.done IS NULL THEN o.due END,
              'waitingSeconds',CASE WHEN o.done IS NULL THEN greatest(0, extract(epoch from now()-o.created))::bigint END,
-             'operationId',o.id)
+             'operationId',o.id,
+             'renewalConfirmedAt',p.renewal_confirmed_at,
+             'renewalConfirmedBy',p.renewal_confirmed_by)
          FROM power p LEFT JOIN LATERAL (
              SELECT * FROM operation WHERE org=p.org AND object=p.id AND kind IN ('sign','revoke')
              ORDER BY created DESC,done DESC NULLS FIRST LIMIT 1
          ) o ON true
-         WHERE p.org=$1 AND ($3 OR p.person=$2) ORDER BY p.created DESC,p.id",
+         WHERE p.org=$1
+           AND p.status NOT IN ('revoked','cancelled')
+           AND (
+             $3
+             OR p.person=$2
+             OR ($5 AND (
+                 EXISTS(SELECT FROM employee_supervisor s WHERE s.org=p.org AND s.supervisor=$2 AND s.person=p.person)
+                 OR EXISTS(SELECT FROM employee target JOIN employee mgr ON mgr.org=target.org
+                           WHERE target.org=p.org AND target.id=p.person AND mgr.id=$2 AND target.dept=mgr.dept)
+             ))
+           )
+         ORDER BY p.created DESC,p.id",
     )
     .bind(&u.org)
     .bind(&u.person)
     .bind(u.staff())
     .bind(u.role == "security")
+    .bind(is_manager)
     .fetch_all(&mut *db)
     .await?;
-    let seals = many(
-        db,
-        u,
-        "select to_jsonb(s) from seal s where org=$1 and ($3 or person=$2) order by id",
+    let can_see_all_seals = u.staff() || u.role == "legal";
+    let seals = scalar::<_, V>(
+        "SELECT to_jsonb(s) || jsonb_build_object(
+            'custodyStatus',s.custody_status,
+            'requestedBy',s.requested_by,
+            'requestedAt',s.requested_at,
+            'receivedHrAt',s.received_hr_at,
+            'receivedHrBy',s.received_hr_by,
+            'legalConfirmedAt',s.legal_confirmed_at,
+            'legalConfirmedBy',s.legal_confirmed_by,
+            'discrepancyNote',s.discrepancy_note
+         ) FROM seal s WHERE s.org=$1 AND ($3 OR s.person=$2) ORDER BY s.id",
     )
+    .bind(&u.org)
+    .bind(&u.person)
+    .bind(can_see_all_seals)
+    .fetch_all(&mut *db)
     .await?;
-    let acts = many(
-        db,
-        u,
-        "select to_jsonb(a) from act a where org=$1 and ($3 or person=$2) order by created desc",
+    let acts = scalar::<_, V>(
+        "SELECT to_jsonb(a) FROM act a WHERE a.org=$1 AND ($3 OR a.person=$2) ORDER BY a.created DESC",
     )
+    .bind(&u.org)
+    .bind(&u.person)
+    .bind(can_see_all_seals)
+    .fetch_all(&mut *db)
     .await?;
     let requests = if u.role == "director" {
         vec![]
@@ -582,6 +652,13 @@ async fn view(db: &mut PgConnection, u: &User) -> Result<V> {
             'rpaDone',(SELECT t.closed IS NOT NULL FROM task t WHERE t.org=c.org AND t.case_id=c.id AND t.kind='revoke_automation' LIMIT 1),
             'securityConfirmedAt',c.security_confirmed_at,
             'securityConfirmedBy',c.security_confirmed_by,
+            'formType',c.form_type,
+            'ackStatus',c.ack_status,
+            'ackNote',c.ack_note,
+            'ackAt',c.ack_at,
+            'orderScanRef',c.order_scan_ref,
+            'originalLocation',c.original_location,
+            'paperPowersReturned',c.paper_powers_returned,
             'progress',jsonb_build_object(
                 'powersTotal',pr.powers_total,
                 'powersDone',pr.powers_done,
@@ -784,6 +861,59 @@ async fn view(db: &mut PgConnection, u: &User) -> Result<V> {
     .fetch_all(&mut *db)
     .await?;
     let alerts_unread = alerts_items.iter().filter(|x| x["read"] == false).count();
+    let hr_docs = scalar::<_, V>(
+        "SELECT jsonb_build_object(
+            'id',d.id,'person',d.person,'personName',(SELECT e.name FROM employee e WHERE e.org=d.org AND e.id=d.person),
+            'category',d.category,'title',d.title,'docNumber',d.doc_number,'fileName',d.file_name,
+            'storageLocation',d.storage_location,'status',d.status,
+            'employeeSignedAt',d.employee_signed_at,'employerSignedAt',d.employer_signed_at,
+            'employerSigner',d.employer_signer,'verifiedBy',d.verified_by,'verifiedAt',d.verified_at,
+            'note',d.note,'createdBy',d.created_by,'createdAt',d.created_at
+         )
+         FROM hr_document d
+         WHERE d.org=$1 AND ($3 OR d.person=$2)
+         ORDER BY d.created_at DESC",
+    )
+    .bind(&u.org)
+    .bind(&u.person)
+    .bind(u.staff())
+    .fetch_all(&mut *db)
+    .await?;
+    let pd_changes = scalar::<_, V>(
+        "SELECT jsonb_build_object(
+            'id',p.id,'person',p.person,'personName',(SELECT e.name FROM employee e WHERE e.org=p.org AND e.id=p.person),
+            'fieldName',p.field_name,'newValue',p.new_value,'reason',p.reason,'scanRef',p.scan_ref,
+            'status',p.status,'hrComment',p.hr_comment,'adv2Required',p.adv2_required,
+            'adv2Status',p.adv2_status,'adv2Note',p.adv2_note,
+            'reviewedBy',p.reviewed_by,'reviewedAt',p.reviewed_at,'createdAt',p.created_at
+         )
+         FROM pd_change_request p
+         WHERE p.org=$1 AND ($3 OR p.person=$2)
+         ORDER BY p.created_at DESC",
+    )
+    .bind(&u.org)
+    .bind(&u.person)
+    .bind(matches!(u.role.as_str(), "hr" | "security" | "audit"))
+    .fetch_all(&mut *db)
+    .await?;
+    let authority_catalog = scalar::<_, V>(
+        "SELECT jsonb_build_object(
+            'id',a.id,'title',a.title,'scope',a.scope,'allowedActions',a.allowed_actions,
+            'docCategories',a.doc_categories,'exclusions',a.exclusions,'basis',a.basis,
+            'status',a.status,'proposedBy',a.proposed_by,'approvedBy',a.approved_by,
+            'approvedAt',a.approved_at,'createdAt',a.created_at
+         )
+         FROM authority_catalog a
+         WHERE a.org=$1 AND ($2 OR a.status='active')
+         ORDER BY a.created_at DESC",
+    )
+    .bind(&u.org)
+    .bind(matches!(
+        u.role.as_str(),
+        "legal" | "director" | "hr" | "security" | "audit"
+    ))
+    .fetch_all(&mut *db)
+    .await?;
     Ok(json!({
         "isLegalClientView": false,
         "isLargeOrg": is_large,
@@ -812,6 +942,9 @@ async fn view(db: &mut PgConnection, u: &User) -> Result<V> {
         "shipment":shipment,
         "offices":offices,
         "myContact":my_contact,
+        "hrDocuments":hr_docs,
+        "pdChanges":pd_changes,
+        "authorityCatalog":authority_catalog,
         "alerts": {"items": alerts_items, "unread": alerts_unread},
         "self":u.person
     }))
@@ -1050,6 +1183,178 @@ pub async fn handle(
     tx.commit().await?;
     result
 }
+async fn archive_view(
+    db: &mut PgConnection,
+    u: &User,
+    params: &HashMap<String, String>,
+) -> Result<V> {
+    if !matches!(u.role.as_str(), "legal" | "security" | "audit" | "hr") {
+        audit(db, &u.org, &u.login, "Отказ в доступе", "Архив").await?;
+        return Err(denied());
+    }
+    let category = params
+        .get("category")
+        .map(|s| s.trim())
+        .filter(|s| !s.is_empty());
+    let q_like = params
+        .get("q")
+        .map(|s| s.trim())
+        .filter(|s| !s.is_empty())
+        .map(|s| format!("%{s}%"));
+    let include_powers = matches!(category, None | Some("powers"));
+    let include_requests = matches!(category, None | Some("requests"));
+    let include_dismissals = matches!(category, None | Some("dismissals"));
+    let include_docs = matches!(category, None | Some("orders") | Some("other"));
+    let include_acts = matches!(category, None | Some("other"));
+
+    let powers = if include_powers {
+        scalar::<_, V>(
+            "SELECT to_jsonb(p)-'xml'-'signature' || jsonb_build_object(
+                'holderName',(SELECT e.name FROM employee e WHERE e.org=p.org AND e.id=p.person),
+                'holderDept',(SELECT e.dept FROM employee e WHERE e.org=p.org AND e.id=p.person),
+                'renewalConfirmedAt',p.renewal_confirmed_at,
+                'renewalConfirmedBy',p.renewal_confirmed_by
+             )
+             FROM power p
+             WHERE p.org=$1
+               AND (p.status IN ('revoked','cancelled') OR p.until_date < current_date)
+               AND ($2::text IS NULL OR p.id ILIKE $2 OR p.scope ILIKE $2
+                    OR EXISTS(SELECT FROM employee e WHERE e.org=p.org AND e.id=p.person AND e.name ILIKE $2))
+             ORDER BY p.created DESC, p.id LIMIT 200",
+        )
+        .bind(&u.org)
+        .bind(&q_like)
+        .fetch_all(&mut *db)
+        .await?
+    } else {
+        vec![]
+    };
+
+    let requests = if include_requests {
+        let mut reqs = scalar::<_, V>(
+            "SELECT to_jsonb(m)-'operator' || jsonb_build_object(
+                'kind','mandate_request',
+                'holderName',(SELECT e.name FROM employee e WHERE e.org=m.org AND e.id=m.person)
+             )
+             FROM mandate_request m
+             WHERE m.org=$1 AND m.stage='cancelled'
+               AND ($2::text IS NULL OR m.scope ILIKE $2 OR m.reason ILIKE $2
+                    OR EXISTS(SELECT FROM employee e WHERE e.org=m.org AND e.id=m.person AND e.name ILIKE $2))
+             ORDER BY m.created DESC LIMIT 200",
+        )
+        .bind(&u.org)
+        .bind(&q_like)
+        .fetch_all(&mut *db)
+        .await?;
+        let pd_done = scalar::<_, V>(
+            "SELECT jsonb_build_object(
+                'kind','pd_change',
+                'id',p.id,'person',p.person,
+                'holderName',(SELECT e.name FROM employee e WHERE e.org=p.org AND e.id=p.person),
+                'fieldName',p.field_name,'newValue',p.new_value,'reason',p.reason,
+                'status',p.status,'hrComment',p.hr_comment,
+                'adv2Required',p.adv2_required,'adv2Status',p.adv2_status,'adv2Note',p.adv2_note,
+                'reviewedBy',p.reviewed_by,'reviewedAt',p.reviewed_at,'createdAt',p.created_at
+             )
+             FROM pd_change_request p
+             WHERE p.org=$1 AND p.status IN ('approved','rejected')
+               AND ($2::text IS NULL OR p.field_name ILIKE $2 OR p.reason ILIKE $2
+                    OR EXISTS(SELECT FROM employee e WHERE e.org=p.org AND e.id=p.person AND e.name ILIKE $2))
+             ORDER BY p.created_at DESC LIMIT 200",
+        )
+        .bind(&u.org)
+        .bind(&q_like)
+        .fetch_all(&mut *db)
+        .await?;
+        reqs.extend(pd_done);
+        reqs
+    } else {
+        vec![]
+    };
+
+    let dismissals = if include_dismissals {
+        let sql = format!(
+            "SELECT to_jsonb(c) || jsonb_build_object(
+                'order',c.order_no,
+                'holderName',(SELECT e.name FROM employee e WHERE e.org=c.org AND e.id=c.person),
+                'formType',c.form_type,'ackStatus',c.ack_status,'ackNote',c.ack_note,'ackAt',c.ack_at,
+                'orderScanRef',c.order_scan_ref,'originalLocation',c.original_location,
+                'paperPowersReturned',c.paper_powers_returned
+             )
+             FROM dismissal c
+             WHERE c.org=$1
+               AND (c.cancelled IS NOT NULL OR c.corrected IS NOT NULL OR ({COMPLETED_DISMISSAL_SQL}))
+               AND ($2::text IS NULL OR c.order_no ILIKE $2 OR c.reason ILIKE $2
+                    OR EXISTS(SELECT FROM employee e WHERE e.org=c.org AND e.id=c.person AND e.name ILIKE $2))
+             ORDER BY c.created DESC LIMIT 200"
+        );
+        scalar::<_, V>(&sql)
+            .bind(&u.org)
+            .bind(&q_like)
+            .fetch_all(&mut *db)
+            .await?
+    } else {
+        vec![]
+    };
+
+    let documents = if include_docs {
+        let only_orders = category == Some("orders");
+        let only_other = category == Some("other");
+        scalar::<_, V>(
+            "SELECT jsonb_build_object(
+                'id',d.id,'person',d.person,
+                'personName',(SELECT e.name FROM employee e WHERE e.org=d.org AND e.id=d.person),
+                'category',d.category,'title',d.title,'docNumber',d.doc_number,'fileName',d.file_name,
+                'storageLocation',d.storage_location,'status',d.status,
+                'employeeSignedAt',d.employee_signed_at,'employerSignedAt',d.employer_signed_at,
+                'employerSigner',d.employer_signer,'verifiedBy',d.verified_by,'verifiedAt',d.verified_at,
+                'note',d.note,'createdBy',d.created_by,'createdAt',d.created_at
+             )
+             FROM hr_document d
+             WHERE d.org=$1
+               AND (NOT $3 OR d.category IN ('dismissal_order','unit_disband_order','order'))
+               AND (NOT $4 OR d.category NOT IN ('dismissal_order','unit_disband_order','order'))
+               AND ($2::text IS NULL OR d.title ILIKE $2 OR coalesce(d.doc_number,'') ILIKE $2
+                    OR coalesce(d.file_name,'') ILIKE $2)
+             ORDER BY d.created_at DESC LIMIT 200",
+        )
+        .bind(&u.org)
+        .bind(&q_like)
+        .bind(only_orders)
+        .bind(only_other)
+        .fetch_all(&mut *db)
+        .await?
+    } else {
+        vec![]
+    };
+
+    let acts = if include_acts {
+        scalar::<_, V>(
+            "SELECT to_jsonb(a) || jsonb_build_object(
+                'holderName',(SELECT e.name FROM employee e WHERE e.org=a.org AND e.id=a.person)
+             )
+             FROM act a
+             WHERE a.org=$1
+               AND ($2::text IS NULL OR a.seal ILIKE $2 OR a.kind ILIKE $2 OR a.actor ILIKE $2)
+             ORDER BY a.created DESC LIMIT 200",
+        )
+        .bind(&u.org)
+        .bind(&q_like)
+        .fetch_all(&mut *db)
+        .await?
+    } else {
+        vec![]
+    };
+
+    Ok(json!({
+        "powers": powers,
+        "requests": requests,
+        "dismissals": dismissals,
+        "documents": documents,
+        "acts": acts
+    }))
+}
+
 async fn read_scoped(
     db: &mut PgConnection,
     u: User,
@@ -1180,6 +1485,7 @@ async fn read_scoped(
             Ok(Json(document).into_response())
         }
         ["dashboard"] => Ok(Json(view(db, &u).await?).into_response()),
+        ["archive"] => Ok(Json(archive_view(db, &u, params).await?).into_response()),
         ["mandates"] | ["mandates", _] => {
             let mut data = view(db, &u).await?;
             let mut list = data["mandates"].take();
@@ -1196,8 +1502,28 @@ async fn read_scoped(
             }
             Ok(Json(list).into_response())
         }
+        ["hr-documents"] | ["pd-changes"] | ["authority-catalog"] => {
+            let mut data = view(db, &u).await?;
+            let key = match parts[0] {
+                "hr-documents" => "hrDocuments",
+                "pd-changes" => "pdChanges",
+                _ => "authorityCatalog",
+            };
+            Ok(Json(data[key].take()).into_response())
+        }
         [key] | [key, _]
-            if ["cases", "tasks", "requests", "powers", "seals", "acts"].contains(key) =>
+            if [
+                "cases",
+                "tasks",
+                "requests",
+                "powers",
+                "seals",
+                "acts",
+                "hrDocuments",
+                "pdChanges",
+                "authorityCatalog",
+            ]
+            .contains(key) =>
         {
             let mut data = view(db, &u).await?;
             let mut list = data[*key].take();

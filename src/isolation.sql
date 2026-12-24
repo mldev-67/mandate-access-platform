@@ -146,3 +146,20 @@ CREATE POLICY tenant ON public.portal_notice TO portal_web
   USING (org=current_setting('sever.org',true))
   WITH CHECK (org=current_setting('sever.org',true));
 GRANT SELECT, INSERT, DELETE ON public.portal_notice_read TO portal_web;
+
+-- HR documents, PD change requests, and authority catalog (strictly tenant-isolated under RLS).
+DO $$
+DECLARE
+    tab text;
+BEGIN
+    FOREACH tab IN ARRAY ARRAY[
+        'hr_document','pd_change_request','authority_catalog'
+    ] LOOP
+        EXECUTE format('GRANT SELECT,INSERT,UPDATE ON public.%I TO portal_web',tab);
+        EXECUTE format('ALTER TABLE public.%I ENABLE ROW LEVEL SECURITY',tab);
+        EXECUTE format('DROP POLICY IF EXISTS tenant ON public.%I',tab);
+        EXECUTE format('CREATE POLICY tenant ON public.%I TO portal_web
+          USING (org=current_setting(''sever.org'',true))
+          WITH CHECK (org=current_setting(''sever.org'',true))',tab);
+    END LOOP;
+END $$;

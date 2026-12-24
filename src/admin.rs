@@ -5,7 +5,10 @@ pub async fn view(db: &mut PgConnection, u: &User) -> Result<V> {
     let units = scalar::<_, V>(
         "SELECT jsonb_build_object(
             'id',d.id,'name',d.name,'parent',d.parent,'manager',m.id,
-            'employeeCount',coalesce(cnt.n,0)
+            'employeeCount',coalesce(cnt.n,0),
+            'status',d.status,'disbandedAt',d.disbanded_at,
+            'disbandOrderNo',d.disband_order_no,'disbandDate',d.disband_date,
+            'disbandOrderDoc',d.disband_order_doc,'disbandNote',d.disband_note
          )
          FROM department d
          LEFT JOIN employed m ON m.org=d.org AND m.id=d.manager AND m.role='manager'
@@ -178,6 +181,82 @@ async fn unit(db: &mut PgConnection, u: &User, id: Option<&str>, v: &V) -> Resul
     }
 }
 
+async fn disband_unit(db: &mut PgConnection, u: &User, id: &str, v: &V) -> Result<Outcome> {
+    u.allow(&["hr"])?;
+    let order_no = field(v, "orderNo")?;
+    let disband_date = field(v, "disbandDate")?
+        .parse::<NaiveDate>()
+        .map_err(|_| invalid())?;
+    crate::commands::valid_year(chrono::Datelike::year(&disband_date))?;
+    let order_doc = field(v, "orderDoc")?;
+    let note = v["note"]
+        .as_str()
+        .map(str::trim)
+        .filter(|s| !s.is_empty() && s.chars().count() <= 500 && !s.chars().any(char::is_control));
+    let row = q("SELECT name, status FROM department WHERE org=$1 AND id=$2 FOR UPDATE")
+        .bind(&u.org)
+        .bind(id)
+        .fetch_one(&mut *db)
+        .await?;
+    let name: String = row.get("name");
+    let status: String = row.get("status");
+    require(
+        status != "disbanded",
+        Error(409, "Подразделение уже расформировано"),
+    )?;
+    q("UPDATE department
+          SET status='disbanded', disbanded_at=now(), disband_order_no=$3,
+              disband_date=$4, disband_order_doc=$5, disband_note=$6
+        WHERE org=$1 AND id=$2")
+    .bind(&u.org)
+    .bind(id)
+    .bind(order_no)
+    .bind(disband_date)
+    .bind(order_doc)
+    .bind(note)
+    .execute(&mut *db)
+    .await?;
+    let doc_title = format!("Приказ о расформировании: {name}");
+    q(
+        "INSERT INTO hr_document(org,category,title,doc_number,file_name,status,note,created_by)
+       VALUES($1,'unit_disband_order',$2,$3,$4,'verified',$5,$6)",
+    )
+    .bind(&u.org)
+    .bind(&doc_title)
+    .bind(order_no)
+    .bind(order_doc)
+    .bind(note)
+    .bind(&u.login)
+    .execute(&mut *db)
+    .await?;
+    let body = format!("{name} · Приказ № {order_no} от {disband_date}");
+    crate::commands::emit_notice(
+        &mut *db,
+        &u.org,
+        None,
+        Some("legal"),
+        "Подразделение расформировано",
+        &body,
+        "unit",
+        Some("admin"),
+        Some(id),
+    )
+    .await?;
+    crate::commands::emit_notice(
+        db,
+        &u.org,
+        None,
+        Some("it"),
+        "Подразделение расформировано",
+        &body,
+        "unit",
+        Some("admin"),
+        Some(id),
+    )
+    .await?;
+    done("Подразделение расформировано (история сохранена)", id)
+}
+
 async fn delete_unit(db: &mut PgConnection, u: &User, id: &str) -> Result<Outcome> {
     u.allow(&["hr"])?;
     let name: String = scalar("SELECT name FROM department WHERE org=$1 AND id=$2 FOR UPDATE")
@@ -285,7 +364,7 @@ async fn transfer(db: &mut PgConnection, u: &User, id: &str, v: &V) -> Result<Ou
         .bind(&u.org).bind(id).execute(&mut *db).await?;
     q(
         "UPDATE mandate_request SET stage='cancelled',comment='Перевод сотрудника'
-        WHERE org=$1 AND person=$2 AND stage IN ('legal','returned')",
+        WHERE org=$1 AND person=$2 AND stage IN ('manager','legal','returned')",
     )
     .bind(&u.org)
     .bind(id)
@@ -313,8 +392,41 @@ pub async fn apply(db: &mut PgConnection, u: &User, path: &[&str], v: &V) -> Res
     match path {
         ["units"] => unit(db, u, None, v).await,
         ["units", id, "edit"] => unit(db, u, Some(id), v).await,
+        ["units", id, "disband"] => disband_unit(db, u, id, v).await,
         ["units", id, "delete"] => delete_unit(db, u, id).await,
         ["employees", id, "transfer"] => transfer(db, u, id, v).await,
+        ["accounts", id, "reset-2fa"] => {
+            u.allow(&["sysadmin", "it", "security"])?;
+            let row = q("SELECT login, name FROM employee WHERE org=$1 AND id=$2")
+                .bind(&u.org)
+                .bind(id)
+                .fetch_one(&mut *db)
+                .await?;
+            let login: Option<String> = row.get("login");
+            let name: String = row.get("name");
+            let target_ref = login.as_deref().unwrap_or(id);
+            let body = format!("{name} ({target_ref}) · Сброс инициирован {}", u.login);
+            crate::commands::emit_notice(
+                db,
+                &u.org,
+                None,
+                Some("security"),
+                "Запрошен сброс 2FA",
+                &body,
+                "security",
+                Some("devices"),
+                Some(id),
+            )
+            .await?;
+            Ok((
+                "Сброс второго фактора (2FA)",
+                target_ref.to_string(),
+                json!({
+                    "target": target_ref,
+                    "note": "Событие зафиксировано в журнале ИБ. Удаление OTP-ключа выполняется администратором в Keycloak"
+                }),
+            ))
+        }
         ["accounts", id, "logout"] => {
             u.allow(&["sysadmin"])?;
             require(*id != u.person, denied())?;

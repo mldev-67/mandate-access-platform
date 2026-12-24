@@ -9,8 +9,15 @@ import {
   type DismissalProgress,
   time,
 } from './model'
-import { Badge } from './ui'
+import { Badge, Modal } from './ui'
 import { CounterpartyNotices } from './Counterparties'
+
+const ackStatusLabels: Record<NonNullable<Dismissal['ack_status']>, { label: string; tone: 'ok' | 'warn' | 'bad' | 'neutral' }> = {
+  pending: { label: 'Ожидает', tone: 'warn' },
+  acknowledged: { label: 'Ознакомлен', tone: 'ok' },
+  refused: { label: 'Отказ от ознакомления', tone: 'bad' },
+  impossible: { label: 'Невозможно ознакомить', tone: 'neutral' },
+}
 
 const warning =
   'Восстановится только базовая роль сотрудника. Прежние права и отозванные ключи VPN останутся отключёнными. Для замены отозванной МЧД нужна новая заявка.'
@@ -162,7 +169,62 @@ export function DismissalDetails({
   defaultExpanded = false,
 }: Props) {
   const [expanded, setExpanded] = useState(defaultExpanded)
+  const [t8Open, setT8Open] = useState(false)
+  const [t8Status, setT8Status] = useState<NonNullable<Dismissal['ack_status']>>(c.ack_status ?? 'pending')
+  const [t8Note, setT8Note] = useState(c.ack_note ?? '')
+  const [t8Scan, setT8Scan] = useState(c.order_scan_ref ?? '')
+  const [t8Location, setT8Location] = useState(c.original_location ?? '')
+  const [t8PaperReturned, setT8PaperReturned] = useState(!!c.paper_powers_returned)
+  const [t8Busy, setT8Busy] = useState(false)
+  const [t8Error, setT8Error] = useState('')
+  const ackMeta = ackStatusLabels[c.ack_status ?? 'pending'] ?? ackStatusLabels.pending
   const hr = role === 'hr'
+
+  const openT8 = () => {
+    setT8Status(c.ack_status ?? 'pending')
+    setT8Note(c.ack_note ?? '')
+    setT8Scan(c.order_scan_ref ?? '')
+    setT8Location(c.original_location ?? '')
+    setT8PaperReturned(!!c.paper_powers_returned)
+    setT8Error('')
+    setT8Open(true)
+  }
+
+  const submitT8 = async (ev: React.FormEvent) => {
+    ev.preventDefault()
+    if (t8Busy) return
+    setT8Busy(true)
+    setT8Error('')
+    const payload = {
+      ackStatus: t8Status,
+      ackNote: t8Note.trim() || undefined,
+      orderScanRef: t8Scan.trim() || undefined,
+      originalLocation: t8Location.trim() || undefined,
+      paperPowersReturned: t8PaperReturned,
+    }
+    try {
+      if (send) {
+        const ok = await send(id + '/t8-meta', payload)
+        if (ok) setT8Open(false)
+        else setT8Error('Не удалось сохранить сведения Т-8')
+      } else {
+        const res = await fetch('/api/v1/orgs/' + org + '/' + id + '/t8-meta', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': csrf },
+          body: JSON.stringify(payload),
+        })
+        if (!res.ok) {
+          setT8Error('Не удалось сохранить сведения Т-8')
+        } else {
+          setT8Open(false)
+        }
+      }
+    } catch {
+      setT8Error('Ошибка сети при сохранении сведений Т-8')
+    } finally {
+      setT8Busy(false)
+    }
+  }
   const director = role === 'director'
   const security = role === 'security'
   const waiting = c.correctionStatus === 'pending'
@@ -288,6 +350,45 @@ export function DismissalDetails({
               <small>Основание</small>
               <b>{c.reason}</b>
             </div>
+          </div>
+
+          <div className="detail-section t8-meta">
+            <div className="bar">
+              <strong>{c.form_type || 'Форма Т-8'} · Ознакомление и оригинал приказа</strong>
+              <div className="actions">
+                <Badge tone={ackMeta.tone}>{ackMeta.label}</Badge>
+                {hr && (
+                  <button type="button" onClick={openT8}>
+                    Заполнить Т-8 / ознакомление
+                  </button>
+                )}
+              </div>
+            </div>
+            <div className="facts">
+              <div>
+                <small>Форма приказа</small>
+                <b>{c.form_type || 'Форма Т-8'}</b>
+              </div>
+              <div>
+                <small>Ознакомление</small>
+                <b>{ackMeta.label}{c.ack_at ? ' · ' + time(c.ack_at) : ''}</b>
+              </div>
+              <div>
+                <small>Место хранения оригинала</small>
+                <b>{c.original_location || 'Не указано'}</b>
+              </div>
+              <div>
+                <small>Скан приказа</small>
+                <b>{c.order_scan_ref || 'Не приложен'}</b>
+              </div>
+              <div>
+                <small>Бумажные доверенности</small>
+                <b>{c.paper_powers_returned ? 'Возвращены' : 'Не отмечено'}</b>
+              </div>
+            </div>
+            {c.ack_note && (
+              <small>Примечание по ознакомлению: {c.ack_note}</small>
+            )}
           </div>
 
           {c.directorRejectedAt && (
@@ -480,6 +581,69 @@ export function DismissalDetails({
             </>
           )}
         </div>
+      )}
+      {t8Open && (
+        <Modal title={'Форма Т-8 · Приказ ' + c.order} close={() => setT8Open(false)}>
+          <form className="stack" onSubmit={(ev) => void submitT8(ev)}>
+            <small>{e.name} · {e.number} · {company}</small>
+            <label>
+              Статус ознакомления
+              <select
+                value={t8Status}
+                onChange={(ev) => setT8Status(ev.target.value as NonNullable<Dismissal['ack_status']>)}
+              >
+                <option value="pending">Ожидает</option>
+                <option value="acknowledged">Ознакомлен</option>
+                <option value="refused">Отказ от ознакомления</option>
+                <option value="impossible">Невозможно ознакомить</option>
+              </select>
+            </label>
+            <label>
+              Примечание по ознакомлению
+              <textarea
+                maxLength={240}
+                value={t8Note}
+                onChange={(ev) => setT8Note(ev.target.value)}
+                placeholder="Дата, свидетели при отказе, отправка уведомления…"
+              />
+            </label>
+            <label>
+              Место хранения оригинала приказа
+              <input
+                type="text"
+                maxLength={120}
+                value={t8Location}
+                onChange={(ev) => setT8Location(ev.target.value)}
+                placeholder="Например, Архив кадров, шкаф 2, папка 2026"
+              />
+            </label>
+            <label>
+              Ссылка / идентификатор скана приказа
+              <input
+                type="text"
+                maxLength={120}
+                value={t8Scan}
+                onChange={(ev) => setT8Scan(ev.target.value)}
+                placeholder="Например, arch://t8-2026-014.pdf"
+              />
+            </label>
+            <label className="cmd-check">
+              <input
+                type="checkbox"
+                checked={t8PaperReturned}
+                onChange={(ev) => setT8PaperReturned(ev.target.checked)}
+              />
+              <span>Бумажные доверенности возвращены</span>
+            </label>
+            {t8Error && <div role="alert" className="alert">{t8Error}</div>}
+            <div className="actions">
+              <button type="button" onClick={() => setT8Open(false)}>Отмена</button>
+              <button type="submit" className="primary" disabled={t8Busy}>
+                {t8Busy ? 'Сохраняем…' : 'Сохранить Т-8'}
+              </button>
+            </div>
+          </form>
+        </Modal>
       )}
     </div>
   )

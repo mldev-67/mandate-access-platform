@@ -13,6 +13,17 @@ CREATE TABLE IF NOT EXISTS department (
     CHECK (id IS DISTINCT FROM parent)
 );
 
+-- Department disband history (item 10). Never delete disbanded units.
+ALTER TABLE department ADD COLUMN IF NOT EXISTS status text NOT NULL DEFAULT 'active';
+ALTER TABLE department DROP CONSTRAINT IF EXISTS department_status_check;
+ALTER TABLE department ADD CONSTRAINT department_status_check
+    CHECK (status IN ('active','disbanded'));
+ALTER TABLE department ADD COLUMN IF NOT EXISTS disbanded_at timestamptz;
+ALTER TABLE department ADD COLUMN IF NOT EXISTS disband_order_no text;
+ALTER TABLE department ADD COLUMN IF NOT EXISTS disband_date date;
+ALTER TABLE department ADD COLUMN IF NOT EXISTS disband_order_doc text;
+ALTER TABLE department ADD COLUMN IF NOT EXISTS disband_note text;
+
 DO $$
 BEGIN
 IF NOT EXISTS (SELECT FROM seed WHERE version=3) AND EXISTS (SELECT FROM org WHERE id='10000000-0000-4000-8000-000000000001') THEN

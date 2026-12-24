@@ -1,5 +1,7 @@
 import { Workspace } from './Workspace'
 import { Assistant } from './Assistant'
+import { Archive } from './Archive'
+import { AuthorityCatalogPanel, HrDocumentsPanel, PdChangePanel } from './HrWorkflows'
 import { Notify } from './Notify'
 import { Organization, Team, Transfer, Accounts, Database, UnitField, Grafana, VpnInvites } from './Administration'
 import { Audit } from './Audit'
@@ -51,6 +53,7 @@ import {
   faLock,
   faXmark,
   faChartPie,
+  faBoxArchive,
 } from '@fortawesome/free-solid-svg-icons'
 import { Avatar, Badge, Modal, Empty, Panel, Item, SearchBar } from './ui'
 import {
@@ -95,6 +98,7 @@ const tabs = {
   cases: ['Увольнения', faFolderOpen],
   devices: ['Устройства и VPN', faNetworkWired],
   events: ['Журнал событий', faClockRotateLeft],
+  archive: ['Архив', faBoxArchive],
   access: ['Доступы', faKey],
   me: ['Мои полномочия', faAddressBook],
   office: ['Документы', faFileLines],
@@ -107,17 +111,17 @@ const basic: Tab[] = ['me', 'mandates', 'access', 'office', 'tickets', 'assistan
 const navigation: Record<string, Tab[]> = {
   sysadmin: ['accounts', 'devices', 'mandates'],
   dba: ['database', 'mandates'],
-  manager: ['team', 'access', 'office', 'mandates'],
+  manager: ['team', 'access', 'office', 'powers', 'mandates'],
   hr: ['dashboard', 'employees', 'seals', 'cases', 'powers', 'mandates'],
   director: ['sign', 'cases', 'powers', 'mandates', 'shipment'],
-  security: ['control', 'me', 'access', 'devices', 'employees', 'powers', 'seals', 'cases', 'events', 'mandates'],
+  security: ['control', 'me', 'access', 'devices', 'employees', 'powers', 'seals', 'cases', 'events', 'archive', 'mandates'],
   it: ['tickets', 'equipment', 'mandates'],
-  legal: ['mandates'],
+  legal: ['mandates', 'seals', 'archive'],
   employee: basic,
   warehouse: [...basic, 'shipment'],
   accountant: [...basic, 'shipment'],
   receiver: [...basic, 'shipment'],
-  audit: ['events', 'powers', 'cases', 'seals', 'mandates'],
+  audit: ['events', 'powers', 'cases', 'seals', 'archive', 'mandates'],
 }
 const rejection: Field = ['comment', 'Причина', 'textarea']
 const revisionNote: Field = ['comment', 'Что исправить', 'textarea']
@@ -602,14 +606,14 @@ function Portal({ user, onLock }: { user: User; onLock: () => void }) {
     confirm({
       title: m ? 'Исправить заявку' : 'Заявка на МЧД',
       path: m ? 'mandates/' + m.id + '/resubmit' : 'mandates',
-      submit: 'Отправить юристу',
+      submit: 'Отправить на согласование',
       help: director
-        ? 'Выберите сотрудника (кроме себя). После проверки юристом документ поступит вам на подпись.'
+        ? 'Выберите сотрудника (кроме себя). По внутренним правилам (ЛНА) после проверки юристом документ поступит вам на подпись.'
         : isHr
-          ? 'Выберите сотрудника. Заявку проверит юрист, затем подпишет директор доверителя.'
+          ? 'Выберите сотрудника. По внутренним правилам (ЛНА) заявку проверит руководитель отдела и юрист, затем подпишет директор доверителя.'
           : legal
-            ? 'Выберите типовой шаблон или заполните вручную. Вашу заявку проверит другой юрист, затем подпишет директор.'
-            : 'Выберите типовой шаблон или заполните вручную. Заявку проверит юрист, затем подпишет директор доверителя.',
+            ? 'Выберите типовой шаблон или заполните вручную. По внутренним правилам (ЛНА) вашу заявку проверит другой юрист, затем подпишет директор.'
+            : 'Выберите типовой шаблон или заполните вручную. По внутренним правилам (ЛНА) заявку проверит руководитель отдела и юрист, затем подпишет директор доверителя.',
       fields: [
         ...(!m && (director || isHr)
           ? ([['person', 'Сотрудник (на кого оформляется МЧД)', 'person', director ? '' : person]] as Field[])
@@ -1003,18 +1007,19 @@ function Portal({ user, onLock }: { user: User; onLock: () => void }) {
   function powerStepper(powerStatus: string) {
     const index = (
       {
-        legal: 0,
-        draft: 1,
-        registering: 2,
-        active: 3,
-        revoking: 2,
-        revoked: 3,
+        manager: 0,
+        legal: 1,
+        draft: 2,
+        registering: 3,
+        active: 4,
+        revoking: 3,
+        revoked: 4,
       } as Record<string, number>
     )[powerStatus]
     if (index == null) return null
     return (
       <ol className="steps" aria-label="Статус прохождения доверенности">
-        {['Юрист', 'Директор', 'ФНС'].map((step, i) => (
+        {['Руководитель', 'Юрист', 'Директор', 'ФНС'].map((step, i) => (
           <Fragment key={step}>
             {i > 0 && (
               <li className={'step-arrow' + (index >= i ? ' done' : '')} aria-hidden="true">
@@ -1049,7 +1054,7 @@ function Portal({ user, onLock }: { user: User; onLock: () => void }) {
           x.until_date >= after(0),
       ) &&
       !d.mandates.some(
-        (x) => x.person === person && x.scope === p.scope && ['legal', 'returned'].includes(x.stage),
+        (x) => x.person === person && x.scope === p.scope && ['manager', 'legal', 'returned'].includes(x.stage),
       )
     const path = 'powers/' + p.id + '/'
     return (
@@ -1184,40 +1189,98 @@ function Portal({ user, onLock }: { user: User; onLock: () => void }) {
       </div>
     )
   }
+  function sealCustody(s: Seal): { code: string; label: string; tone: 'ok' | 'warn' | 'bad' | 'neutral' } {
+    if (s.lost || s.custody_status === 'lost') return { code: 'lost', label: 'Утрата', tone: 'bad' }
+    if (s.custody_status === 'missing') return { code: 'missing', label: 'Расхождение', tone: 'bad' }
+    if (s.custody_status === 'returned_hr')
+      return { code: 'returned_hr', label: 'Принята кадрами — ждёт юриста', tone: 'warn' }
+    if (s.custody_status === 'issued' || s.person) return { code: 'issued', label: 'Выдана', tone: 'warn' }
+    return { code: 'legal', label: 'В юротделе', tone: 'ok' }
+  }
   function seal(s: Seal) {
     const blocked = !!s.person && !d.employees.find((e) => e.id === s.person)?.active
+    const custody = sealCustody(s)
     const path = 'seals/' + s.id + '/'
     const sealTitle = s.serial_no ? `${s.serial_no} · ${s.id}` : s.id
+    const locationText =
+      custody.code === 'returned_hr'
+        ? 'Принята кадрами — ожидает подтверждения юротделом'
+        : custody.code === 'legal'
+          ? 'В юротделе'
+          : s.person
+            ? 'У сотрудника: ' + name(s.person)
+            : 'Без держателя'
     return (
       <div key={s.id} className="seal-row">
         <button type="button" className="seal-row-main" onClick={() => setStamp(s)}>
           <strong>{sealTitle}</strong>
           <small>
-            {[s.person ? 'У сотрудника: ' + name(s.person) : 'Свободна (в отделе кадров)', s.label]
+            {[locationText, s.label, s.requested_by ? 'Запросил: ' + name(s.requested_by) : null]
               .filter(Boolean)
               .join(' · ')}
           </small>
+          {s.discrepancy_note && (
+            <small className="seal-discrepancy">Расхождение: {s.discrepancy_note}</small>
+          )}
         </button>
         <div className="actions">
-          <Badge>{s.lost ? 'Утрата' : blocked ? 'Заблокировано' : s.person ? 'Выдана' : 'Свободна'}</Badge>
+          <Badge tone={blocked && custody.code === 'issued' ? 'bad' : custody.tone}>
+            {blocked && custody.code === 'issued' ? 'Заблокировано' : custody.label}
+          </Badge>
           <button type="button" onClick={() => setStamp(s)}>
             Оттиск и история
           </button>
+          {custody.code === 'legal' && !s.person && !s.lost && (
+            <button
+              type="button"
+              disabled={busy}
+              onClick={() => void send(path + 'request', {})}
+            >
+              Запросить печать
+            </button>
+          )}
+          {legal && custody.code === 'returned_hr' && (
+            <button
+              type="button"
+              className="primary"
+              disabled={busy}
+              onClick={() => void send(path + 'legal-confirm', {})}
+            >
+              Подтвердить получение
+            </button>
+          )}
           {isHr &&
             (s.person ? (
               <>
+                {custody.code !== 'returned_hr' && (
+                  <button
+                    onClick={() =>
+                      confirm({
+                        title: 'Принять ' + sealTitle,
+                        submit: 'Зарегистрировать акт',
+                        path: path + 'receive',
+                        fields: [],
+                        help: 'Сверьте номер и оттиск. Подтвердите, что печать вернули в отдел кадров (далее её подтверждает юротдел).',
+                      })
+                    }
+                  >
+                    Принять
+                  </button>
+                )}
                 <button
+                  className="danger"
                   onClick={() =>
                     confirm({
-                      title: 'Принять ' + sealTitle,
-                      submit: 'Зарегистрировать акт',
-                      path: path + 'receive',
-                      fields: [],
-                      help: 'Сверьте номер и оттиск. Подтвердите, что печать вернули в отдел кадров.',
+                      title: 'Зафиксировать расхождение · ' + sealTitle,
+                      submit: 'Зафиксировать',
+                      path: path + 'discrepancy',
+                      fields: [['comment', 'Описание расхождения', 'textarea']],
+                      danger: true,
+                      help: 'Опишите выявленное расхождение при приёмке или проверке печати.',
                     })
                   }
                 >
-                  Принять
+                  Зафиксировать расхождение
                 </button>
                 {!s.lost && (
                   <button
@@ -1236,7 +1299,7 @@ function Portal({ user, onLock }: { user: User; onLock: () => void }) {
                   </button>
                 )}
               </>
-            ) : (
+            ) : custody.code === 'legal' && !s.lost ? (
               <button
                 onClick={() =>
                   confirm({
@@ -1249,7 +1312,7 @@ function Portal({ user, onLock }: { user: User; onLock: () => void }) {
               >
                 Выдать
               </button>
-            ))}
+            ) : null)}
         </div>
       </div>
     )
@@ -1490,6 +1553,7 @@ function Portal({ user, onLock }: { user: User; onLock: () => void }) {
     )
   }
   const awaiting = (m: Mandate) =>
+    (role === 'manager' && m.stage === 'manager' && m.person !== person) ||
     (legal && m.stage === 'legal') ||
     ((m.person === person || m.submittedBy === user.login || director || isHr) && m.stage === 'returned')
   const mandates = d.mandates
@@ -1500,14 +1564,127 @@ function Portal({ user, onLock }: { user: User; onLock: () => void }) {
     const path = 'mandates/' + m.id + '/'
     const body = { revision: m.revision }
     const power = d.powers.find((p) => p.id === m.power)
+    const hi = m.holderInfo
     return (
       <div className="block" key={m.id}>
         {powerDetails(m, m)}
-        {powerStepper(m.status)}
+        {hi && (
+          <div className="holder-card">
+            <div className="bar">
+              <strong>Карточка держателя МЧД</strong>
+              <button type="button" onClick={() => go('workspace')}>
+                Связаться с сотрудником
+              </button>
+            </div>
+            <div className="facts">
+              {hi.name && (
+                <div>
+                  <small>ФИО</small>
+                  <b>{hi.name}</b>
+                </div>
+              )}
+              {hi.orgTitle && (
+                <div>
+                  <small>Юрлицо</small>
+                  <b>{hi.orgTitle}</b>
+                </div>
+              )}
+              {hi.job && (
+                <div>
+                  <small>Должность</small>
+                  <b>{hi.job}</b>
+                </div>
+              )}
+              {hi.dept && (
+                <div>
+                  <small>Отдел</small>
+                  <b>{hi.dept}</b>
+                </div>
+              )}
+              <div>
+                <small>Непосредственный руководитель</small>
+                <b>{hi.managerName || 'Не назначен'}</b>
+              </div>
+              <div>
+                <small>Рабочие контакты</small>
+                <b>{[hi.workEmail, hi.workPhone].filter(Boolean).join(' · ') || 'Не указаны'}</b>
+              </div>
+              <div>
+                <small>МЧД (действ. / отозв.)</small>
+                <b>
+                  {hi.activePowersCount ?? 0} / {hi.revokedPowersCount ?? 0}
+                </b>
+              </div>
+              <div>
+                <small>Срок ЭП</small>
+                <b>{hi.certUntil ? date(hi.certUntil) : 'Не указан'}</b>
+              </div>
+            </div>
+          </div>
+        )}
+        {powerStepper(m.stage === 'manager' ? 'manager' : m.status)}
         {power && <FnsStatus power={power} />}
+        {m.managerNote && (
+          <p>
+            <b>Примечание руководителя</b> · {m.managerNote}
+          </p>
+        )}
+        {m.managerComment && (
+          <p>
+            <b>Комментарий руководителя</b> · {m.managerComment}
+          </p>
+        )}
+        {role === 'manager' && m.stage === 'manager' && m.person !== person && (
+          <form
+            key={m.id + '-mgr-' + m.revision}
+            className="stack"
+            onSubmit={(e) => {
+              e.preventDefault()
+              const managerNote = String(new FormData(e.currentTarget).get('managerNote') ?? '')
+                .trim()
+                .replace(/[\r\n\t]+/g, ' ')
+              void send(path + 'manager-approve', {
+                ...body,
+                ...(managerNote ? { managerNote } : {}),
+              })
+            }}
+          >
+            <label>
+              Обоснование / доп. функция (необязательно)
+              <textarea
+                name="managerNote"
+                maxLength={240}
+                defaultValue={m.managerNote ?? ''}
+                placeholder="Укажите основание, если полномочия выходят за типовую должность"
+              />
+            </label>
+            <div className="actions">
+              <button
+                type="button"
+                className="danger"
+                onClick={() =>
+                  confirm({
+                    title: 'Отклонить заявку на МЧД',
+                    help: name(m.person) + ' · ' + org.title + ' · ' + m.scope,
+                    submit: 'Отклонить',
+                    path: path + 'manager-reject',
+                    fields: [['comment', 'Причина отклонения', 'textarea']],
+                    body,
+                    danger: true,
+                  })
+                }
+              >
+                Отклонить
+              </button>
+              <button type="submit" className="primary" disabled={busy}>
+                Согласовать
+              </button>
+            </div>
+          </form>
+        )}
         {legal && m.stage === 'legal' && m.person === person && (
           <p className="alert" role="status">
-            Это ваша собственная заявка на МЧД — её должен проверить и согласовать другой юрист.
+            Это ваша собственная заявка на МЧД — по внутренним правилам (ЛНА) её должен проверить и согласовать другой юрист.
           </p>
         )}
         {legal && m.stage === 'legal' && m.person !== person && (
@@ -1582,7 +1759,7 @@ function Portal({ user, onLock }: { user: User; onLock: () => void }) {
               </button>
             )}
           {(m.person === person || m.submittedBy === user.login) &&
-            ['legal', 'returned'].includes(m.stage) &&
+            ['manager', 'legal', 'returned'].includes(m.stage) &&
             !m.power && (
               <button
                 type="button"
@@ -1922,7 +2099,19 @@ function Portal({ user, onLock }: { user: User; onLock: () => void }) {
   function contents(self: Person) {
     switch (tab) {
       case 'assistant':
-        return <Assistant key={org.id} org={org.id} csrf={user.csrf} d={d} self={self} confirm={confirm} />
+        return (
+          <Assistant
+            key={org.id}
+            org={org.id}
+            csrf={user.csrf}
+            d={d}
+            self={self}
+            confirm={confirm}
+            onOpenTab={(t) => go(t as Tab)}
+          />
+        )
+      case 'archive':
+        return <Archive key={org.id} org={org.id} />
       case 'workspace':
         return (
           <Workspace
@@ -1955,7 +2144,7 @@ function Portal({ user, onLock }: { user: User; onLock: () => void }) {
       case 'accounts':
         return (
           <>
-            <Accounts data={d} confirm={confirm} />
+            <Accounts data={d} confirm={confirm} role={role} />
             <VpnInvites org={org.id} csrf={user.csrf} />
           </>
         )
@@ -1989,9 +2178,75 @@ function Portal({ user, onLock }: { user: User; onLock: () => void }) {
           />
         )
       case 'employees':
-        return registry()
+        return (
+          <>
+            {registry()}
+            {(isHr || director) && (
+              <div className="hr-subpanel">
+                <HrDocumentsPanel
+                  items={d.hrDocuments ?? []}
+                  role={role}
+                  selfId={person}
+                  data={d}
+                  org={org.id}
+                  csrf={user.csrf}
+                  onChanged={() => {
+                    void result.refetch()
+                  }}
+                />
+              </div>
+            )}
+            {isHr && (
+              <div className="hr-subpanel">
+                <PdChangePanel
+                  items={d.pdChanges ?? []}
+                  role={role}
+                  selfId={person}
+                  data={d}
+                  org={org.id}
+                  csrf={user.csrf}
+                  onChanged={() => {
+                    void result.refetch()
+                  }}
+                />
+              </div>
+            )}
+          </>
+        )
       case 'me':
-        return pickedPower ? <Panel>{powerFull(pickedPower)}</Panel> : card(self)
+        return pickedPower ? (
+          <Panel>{powerFull(pickedPower)}</Panel>
+        ) : (
+          <>
+            {card(self)}
+            <div className="hr-subpanel">
+              <HrDocumentsPanel
+                items={d.hrDocuments ?? []}
+                role={role}
+                selfId={person}
+                data={d}
+                org={org.id}
+                csrf={user.csrf}
+                onChanged={() => {
+                  void result.refetch()
+                }}
+              />
+            </div>
+            <div className="hr-subpanel">
+              <PdChangePanel
+                items={d.pdChanges ?? []}
+                role={role}
+                selfId={person}
+                data={d}
+                org={org.id}
+                csrf={user.csrf}
+                onChanged={() => {
+                  void result.refetch()
+                }}
+              />
+            </div>
+          </>
+        )
       case 'powers': {
         if (pickedPower) return <Panel>{powerFull(pickedPower)}</Panel>
         const filtered = d.powers.filter((p) => matches(p.id, name(p.person), p.scope, state(p)))
@@ -2036,9 +2291,11 @@ function Portal({ user, onLock }: { user: User; onLock: () => void }) {
             {groups.size ? (
               <div className="accordion-list">
                 {[...groups.entries()].map(([typeName, list]) => {
-                  const freeCount = list.filter((x) => !x.person && !x.lost).length
-                  const issuedCount = list.filter((x) => !!x.person && !x.lost).length
-                  const lostCount = list.filter((x) => x.lost).length
+                  const freeCount = list.filter((x) => sealCustody(x).code === 'legal').length
+                  const issuedCount = list.filter((x) => sealCustody(x).code === 'issued').length
+                  const returnedHrCount = list.filter((x) => sealCustody(x).code === 'returned_hr').length
+                  const missingCount = list.filter((x) => sealCustody(x).code === 'missing').length
+                  const lostCount = list.filter((x) => sealCustody(x).code === 'lost').length
                   const isOpen = !!tabSearch.trim() || !!expandedSealTypes[typeName]
                   return (
                     <div className={'accordion-card' + (isOpen ? ' is-open' : '')} key={typeName}>
@@ -2055,8 +2312,10 @@ function Portal({ user, onLock }: { user: User; onLock: () => void }) {
                           <small>
                             {[
                               `${list.length} шт.`,
-                              `Свободно: ${freeCount}`,
+                              `В юротделе: ${freeCount}`,
                               `Выдано: ${issuedCount}`,
+                              returnedHrCount ? `Ждёт юриста: ${returnedHrCount}` : null,
+                              missingCount ? `Расхождение: ${missingCount}` : null,
                               lostCount ? `Утрата: ${lostCount}` : null,
                             ]
                               .filter(Boolean)
@@ -2064,7 +2323,7 @@ function Portal({ user, onLock }: { user: User; onLock: () => void }) {
                           </small>
                         </div>
                         <div className="accordion-meta">
-                          <Badge tone={lostCount > 0 ? 'bad' : ''}>{`${list.length} шт.`}</Badge>
+                          <Badge tone={lostCount > 0 || missingCount > 0 ? 'bad' : ''}>{`${list.length} шт.`}</Badge>
                           <span className="accordion-chevron" aria-hidden="true">
                             <I icon={faChevronDown} />
                           </span>
@@ -2134,6 +2393,21 @@ function Portal({ user, onLock }: { user: User; onLock: () => void }) {
                     К доверенностям <I icon={faChevronRight} />
                   </button>
                 )}
+              </div>
+            )}
+            {(legal || director) && (
+              <div className="hr-subpanel">
+                <AuthorityCatalogPanel
+                  items={d.authorityCatalog ?? []}
+                  role={role}
+                  selfId={person}
+                  data={d}
+                  org={org.id}
+                  csrf={user.csrf}
+                  onChanged={() => {
+                    void result.refetch()
+                  }}
+                />
               </div>
             )}
             {role === 'legal' && <CounterpartyNotices org={org.id} csrf={user.csrf} role={role} />}
@@ -2752,6 +3026,7 @@ function Portal({ user, onLock }: { user: User; onLock: () => void }) {
       required:
         type !== 'datetime-local' &&
         key !== 'exclusions' &&
+        !(key === 'note' && form?.path.endsWith('/disband')) &&
         !(key === 'until' && form?.path.endsWith('/suspend')),
       autoComplete: key === 'confirmNumber' ? 'off' : undefined,
     }
@@ -2857,7 +3132,13 @@ function Portal({ user, onLock }: { user: User; onLock: () => void }) {
         body[key] = text || null
         continue
       }
-      if (!text && key !== 'effectiveAt' && key !== 'exclusions' && !(key === 'until' && form.path.endsWith('/suspend'))) {
+      if (
+        !text &&
+        key !== 'effectiveAt' &&
+        key !== 'exclusions' &&
+        !(key === 'note' && form.path.endsWith('/disband')) &&
+        !(key === 'until' && form.path.endsWith('/suspend'))
+      ) {
         setError('Заполните все обязательные поля')
         return
       }
@@ -3131,12 +3412,30 @@ function Portal({ user, onLock }: { user: User; onLock: () => void }) {
               </div>
               <div>
                 <small>Держатель</small>
-                <b>{stamp.person ? name(stamp.person) : 'Свободна (отдел кадров)'}</b>
+                <b>{stamp.person ? name(stamp.person) : 'В юротделе'}</b>
               </div>
               <div>
                 <small>Статус</small>
-                <Badge>{stamp.lost ? 'Утрата' : stamp.person ? 'Выдана' : 'Свободна'}</Badge>
+                <Badge tone={sealCustody(stamp).tone}>{sealCustody(stamp).label}</Badge>
               </div>
+              {stamp.received_hr_at && (
+                <div>
+                  <small>Принята кадрами</small>
+                  <b>{time(stamp.received_hr_at)}{stamp.received_hr_by ? ' · ' + name(stamp.received_hr_by) : ''}</b>
+                </div>
+              )}
+              {stamp.legal_confirmed_at && (
+                <div>
+                  <small>Подтверждена юристом</small>
+                  <b>{time(stamp.legal_confirmed_at)}{stamp.legal_confirmed_by ? ' · ' + name(stamp.legal_confirmed_by) : ''}</b>
+                </div>
+              )}
+              {stamp.discrepancy_note && (
+                <div>
+                  <small>Расхождение</small>
+                  <b>{stamp.discrepancy_note}</b>
+                </div>
+              )}
             </div>
             <small>Учебный образец · {org.city}</small>
           </div>

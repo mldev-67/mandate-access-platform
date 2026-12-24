@@ -28,7 +28,7 @@ pub async fn offboard(
     person: &str,
     login: Option<&str>,
 ) -> Result<()> {
-    q("update mandate_request set stage='cancelled' where person=$1 and stage in('legal','returned')")
+    q("update mandate_request set stage='cancelled' where person=$1 and stage in('manager','legal','returned')")
         .bind(person)
         .execute(&mut *db)
         .await?;

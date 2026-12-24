@@ -102,7 +102,7 @@ export function DirectorDashboard({
   send,
   confirm,
   openPower,
-  newMandate,
+  newMandate: _newMandate,
   goTab,
 }: {
   org: Org
@@ -438,6 +438,11 @@ export function DirectorDashboard({
                     </span>
                     {req?.counsel_dept && <span>Отдел: {req.counsel_dept}</span>}
                     {p.receipt && <span>Квитанция: {p.receipt}</span>}
+                    {p.renewal_confirmed_at && (
+                      <span>
+                        Необходимость подтверждена · <strong>{date(p.renewal_confirmed_at)}</strong>
+                      </span>
+                    )}
                   </div>
                 </div>
 
@@ -476,9 +481,14 @@ export function DirectorDashboard({
                         </button>
                       </>
                     )}
-                    {p.status === 'active' && isExp && (
-                      <button type="button" onClick={() => newMandate(undefined, p.scope)}>
-                        Перевыпустить
+                    {p.status === 'active' && isExp && emp?.role === 'hr' && !p.renewal_confirmed_at && (
+                      <button
+                        type="button"
+                        className="primary"
+                        disabled={busy || bulkBusy}
+                        onClick={() => void send('powers/' + p.id + '/confirm-renewal', {})}
+                      >
+                        Подтвердить необходимость
                       </button>
                     )}
                     {p.status === 'active' && (
@@ -791,8 +801,28 @@ export function HrDashboard({
                     )}
                   </div>
                   <div className="cmd-row-side">
-                    <Badge tone={s.lost ? 'bad' : blocked ? 'bad' : s.person ? 'warn' : 'ok'}>
-                      {s.lost ? 'Утрата' : blocked ? 'Заблокировано' : s.person ? 'Выдана' : 'Свободна'}
+                    <Badge
+                      tone={
+                        s.lost || s.custody_status === 'lost' || s.custody_status === 'missing'
+                          ? 'bad'
+                          : blocked
+                            ? 'bad'
+                            : s.custody_status === 'returned_hr' || s.person
+                              ? 'warn'
+                              : 'ok'
+                      }
+                    >
+                      {s.lost || s.custody_status === 'lost'
+                        ? 'Утрата'
+                        : s.custody_status === 'missing'
+                          ? 'Расхождение'
+                          : s.custody_status === 'returned_hr'
+                            ? 'Принята кадрами — ждёт юриста'
+                            : blocked
+                              ? 'Заблокировано'
+                              : s.person
+                                ? 'Выдана'
+                                : 'В юротделе'}
                     </Badge>
                     <div className="cmd-row-actions">
                       <button type="button" onClick={() => openSeal(s)}>
@@ -800,20 +830,38 @@ export function HrDashboard({
                       </button>
                       {s.person ? (
                         <>
+                          {s.custody_status !== 'returned_hr' && (
+                            <button
+                              type="button"
+                              className="primary"
+                              onClick={() =>
+                                confirm({
+                                  title: 'Принять ' + s.id,
+                                  submit: 'Зарегистрировать акт',
+                                  path: 'seals/' + s.id + '/receive',
+                                  fields: [],
+                                  help: 'Сверьте номер и оттиск. Подтвердите возврат печати в отдел кадров (далее передаётся в юротдел).',
+                                })
+                              }
+                            >
+                              Принять
+                            </button>
+                          )}
                           <button
                             type="button"
-                            className="primary"
+                            className="danger"
                             onClick={() =>
                               confirm({
-                                title: 'Принять ' + s.id,
-                                submit: 'Зарегистрировать акт',
-                                path: 'seals/' + s.id + '/receive',
-                                fields: [],
-                                help: 'Сверьте номер и оттиск. Подтвердите возврат печати в отдел кадров.',
+                                title: 'Зафиксировать расхождение · ' + s.id,
+                                submit: 'Зафиксировать',
+                                path: 'seals/' + s.id + '/discrepancy',
+                                fields: [['comment', 'Описание расхождения', 'textarea']],
+                                danger: true,
+                                help: 'Укажите выявленное расхождение при приёмке или инвентаризации печати.',
                               })
                             }
                           >
-                            Принять
+                            Зафиксировать расхождение
                           </button>
                           {!s.lost && (
                             <button
@@ -882,7 +930,7 @@ export function HrDashboard({
                 </div>
                 <div className="cmd-row-mid">
                   <span className="cmd-scope">Личная ЭП действует по {date(e.cert)}</span>
-                  <span className="cmd-meta">Проверьте, потребуется ли продление сертификата и перевыпуск МЧД.</span>
+                  <span className="cmd-meta">Проверьте, потребуется ли продление сертификата и новая заявка на МЧД.</span>
                 </div>
                 <div className="cmd-row-side">
                   <Badge tone={e.cert && e.cert <= after(7) ? 'bad' : 'warn'}>{expiry(e.cert)}</Badge>
