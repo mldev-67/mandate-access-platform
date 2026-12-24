@@ -211,6 +211,7 @@ fn parse_scans_payload(v: &V) -> Result<Vec<ParsedScan>> {
         )?;
         let b64_raw = item["contentBase64"]
             .as_str()
+            .or_else(|| item["contentB64"].as_str())
             .or_else(|| item["dataUrl"].as_str())
             .ok_or(Error(422, "Файл скана не передан"))?
             .trim();
@@ -294,6 +295,7 @@ fn normalize_blocks(raw: &V, strict: bool) -> Result<(V, BTreeSet<String>)> {
             .unwrap_or_default();
         let issued_by_raw = non_empty_str_field(p, "issuedBy").unwrap_or_default();
         let dept_code_raw = non_empty_str_field(p, "departmentCode")
+            .or_else(|| non_empty_str_field(p, "deptCode"))
             .or_else(|| non_empty_str_field(p, "unitCode"))
             .unwrap_or_default();
 

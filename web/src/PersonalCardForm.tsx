@@ -18,7 +18,7 @@ export type PendingScan = {
   block: BlockKey
   fileName: string
   mime: string
-  contentB64: string
+  contentBase64: string
   sizeBytes: number
 }
 
@@ -27,7 +27,7 @@ export type PassportBlock = {
   number: string
   issuedDate: string
   issuedBy: string
-  deptCode?: string
+  departmentCode?: string
 }
 
 export type PersonalCardRequest = {
@@ -108,7 +108,7 @@ export function PersonalCardPanel({
     number: '',
     issuedDate: '',
     issuedBy: '',
-    deptCode: '',
+    departmentCode: '',
   })
   const [snils, setSnils] = useState('')
   const [inn, setInn] = useState('')
@@ -141,7 +141,7 @@ export function PersonalCardPanel({
     setUsePassport(true)
     setUseSnils(false)
     setUseInn(false)
-    setPassport({ series: '', number: '', issuedDate: '', issuedBy: '', deptCode: '' })
+    setPassport({ series: '', number: '', issuedDate: '', issuedBy: '', departmentCode: '' })
     setSnils('')
     setInn('')
     setNewScans([])
@@ -156,7 +156,7 @@ export function PersonalCardPanel({
     setUseSnils(!!req.blocks.snils)
     setUseInn(!!req.blocks.inn)
     setPassport(
-      req.blocks.passport ?? { series: '', number: '', issuedDate: '', issuedBy: '', deptCode: '' },
+      req.blocks.passport ?? { series: '', number: '', issuedDate: '', issuedBy: '', departmentCode: '' },
     )
     setSnils(req.blocks.snils?.number ?? '')
     setInn(req.blocks.inn?.number ?? '')
@@ -179,12 +179,12 @@ export function PersonalCardPanel({
         setError(`${BLOCK_LABEL[block]}: файл "${file.name}" превышает 2 МБ.`)
         return
       }
-      const contentB64 = await fileToBase64(file)
+      const contentBase64 = await fileToBase64(file)
       added.push({
         block,
         fileName: file.name,
         mime: file.type,
-        contentB64,
+        contentBase64,
         sizeBytes: file.size,
       })
     }
@@ -254,17 +254,16 @@ export function PersonalCardPanel({
       if (useSnils) blocks.snils = { number: snils.trim() }
       if (useInn) blocks.inn = { number: inn.trim() }
 
-      const isResubmit = editing && editing.status === 'rejected'
       const body = {
         id: editing?.id,
         version: editing?.version,
-        submit: isResubmit ? false : submit,
+        submit,
         blocks,
         scans: newScans.map((s) => ({
           block: s.block,
           fileName: s.fileName,
           mime: s.mime,
-          contentB64: s.contentB64,
+          contentBase64: s.contentBase64,
         })),
       }
       const res = await fetch(`${api}orgs/${encodeURIComponent(org)}/personal-cards`, {
@@ -280,34 +279,6 @@ export function PersonalCardPanel({
       if (!res.ok) {
         setError(data.message || 'Не удалось сохранить заявку')
         return
-      }
-      if (isResubmit && submit && editing) {
-        const res2 = await fetch(
-          `${api}orgs/${encodeURIComponent(org)}/personal-cards/${encodeURIComponent(editing.id)}/submit`,
-          {
-            method: 'POST',
-            headers: {
-              'Content-Type': 'application/json',
-              'X-CSRF-Token': csrf,
-              'Idempotency-Key': crypto.randomUUID(),
-            },
-            body: JSON.stringify({
-              version: data.version ?? editing.version,
-              blocks,
-              scans: newScans.map((s) => ({
-                block: s.block,
-                fileName: s.fileName,
-                mime: s.mime,
-                contentB64: s.contentB64,
-              })),
-            }),
-          },
-        )
-        const d2 = await res2.json().catch(() => ({}))
-        if (!res2.ok) {
-          setError(d2.message || 'Не удалось повторно отправить заявку')
-          return
-        }
       }
       setNotice(submit ? 'Заявка отправлена на проверку HR.' : 'Черновик сохранён.')
       setOpenForm(false)
@@ -391,7 +362,7 @@ export function PersonalCardPanel({
                 </label>
                 <label>
                   Код подразделения
-                  <input value={passport.deptCode ?? ''} maxLength={7} onChange={(e) => setPassport({ ...passport, deptCode: e.target.value })} placeholder="770-001" />
+                  <input value={passport.departmentCode ?? ''} maxLength={7} onChange={(e) => setPassport({ ...passport, departmentCode: e.target.value })} placeholder="770-001" />
                 </label>
               </div>
               <label>
@@ -403,7 +374,10 @@ export function PersonalCardPanel({
                 existing={(editing?.scans ?? []).filter((s) => s.block === 'passport')}
                 pending={newScans.filter((s) => s.block === 'passport')}
                 onPick={(fl) => void onPickFile('passport', fl)}
-                onRemovePending={(idx) => setNewScans((p) => p.filter((_, i) => i !== p.findIndex((x, j) => x.block === 'passport' && j >= idx)))}
+                onRemovePending={(idx) => {
+                  const target = newScans.filter((s) => s.block === 'passport')[idx]
+                  setNewScans((p) => p.filter((x) => x !== target))
+                }}
               />
             </div>
           )}
@@ -687,7 +661,7 @@ export function HrPersonalCardsQueue({ org, csrf }: { org: string; csrf: string 
                           <strong>{BLOCK_LABEL[key]}</strong>
                           <small>
                             {key === 'passport' && req.blocks.passport
-                              ? `Серия ${req.blocks.passport.series} · № ${req.blocks.passport.number} · Выдан ${req.blocks.passport.issuedDate} · ${req.blocks.passport.issuedBy}${req.blocks.passport.deptCode ? ` · код ${req.blocks.passport.deptCode}` : ''}`
+                              ? `Серия ${req.blocks.passport.series} · № ${req.blocks.passport.number} · Выдан ${req.blocks.passport.issuedDate} · ${req.blocks.passport.issuedBy}${req.blocks.passport.departmentCode ? ` · код ${req.blocks.passport.departmentCode}` : ''}`
                               : key === 'snils'
                                 ? `СНИЛС: ${req.blocks.snils?.number}`
                                 : `ИНН: ${req.blocks.inn?.number}`}
