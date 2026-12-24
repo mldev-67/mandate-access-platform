@@ -18,6 +18,7 @@ mod auth;
 mod commands;
 mod counterparty;
 mod enroll;
+mod hr_moves;
 mod metrics;
 mod notify;
 mod read;
@@ -221,6 +222,34 @@ fn routes() -> Router<PgPool> {
         .route(
             "/api/v1/orgs/{org}/tasks/{id}/complete-rpa",
             post(counterparty::complete_rpa),
+        )
+        .route(
+            "/api/v1/orgs/{org}/personal-cards",
+            get(hr_moves::list_personal_cards).post(hr_moves::save_personal_card),
+        )
+        .route(
+            "/api/v1/orgs/{org}/personal-cards/{id}/scans/{scan_id}",
+            get(hr_moves::get_personal_card_scan),
+        )
+        .route(
+            "/api/v1/orgs/{org}/personal-cards/{id}/submit",
+            post(hr_moves::submit_personal_card),
+        )
+        .route(
+            "/api/v1/orgs/{org}/personal-cards/{id}/decide",
+            post(hr_moves::decide_personal_card),
+        )
+        .route(
+            "/api/v1/orgs/{org}/assignments",
+            get(hr_moves::list_assignments),
+        )
+        .route(
+            "/api/v1/orgs/{org}/hr-moves",
+            get(hr_moves::list_hr_moves).post(hr_moves::create_hr_move),
+        )
+        .route(
+            "/api/v1/orgs/{org}/hr-moves/{id}/action",
+            post(hr_moves::action_hr_move),
         )
         .route("/internal/peers", get(auth::peers).post(auth::ack))
         .route("/auth/login", get(auth::start))

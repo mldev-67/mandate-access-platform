@@ -528,3 +528,130 @@ CREATE TABLE IF NOT EXISTS authority_catalog(
     created_at timestamptz NOT NULL DEFAULT now()
 );
 CREATE INDEX IF NOT EXISTS authority_catalog_org_status ON authority_catalog(org, status, created_at DESC);
+
+-- Verified personal card fields (never exposed to foreign roles or legal_client_view).
+ALTER TABLE employee ADD COLUMN IF NOT EXISTS passport_data jsonb;
+ALTER TABLE employee ADD COLUMN IF NOT EXISTS pd_verified_at timestamptz;
+ALTER TABLE employee ADD COLUMN IF NOT EXISTS pd_verified_by text;
+
+-- Active/scheduled/ended employment assignments (supports multi-job & cross-org moves).
+CREATE TABLE IF NOT EXISTS employee_assignment(
+    id text PRIMARY KEY,
+    org text NOT NULL REFERENCES org(id),
+    person text NOT NULL,
+    dept text NOT NULL,
+    job text NOT NULL,
+    manager_id text,
+    service_role text NOT NULL DEFAULT 'employee',
+    basis text,
+    valid_from date NOT NULL DEFAULT current_date,
+    valid_to date,
+    is_primary boolean NOT NULL DEFAULT false,
+    status text NOT NULL DEFAULT 'active' CHECK (status IN ('active','ended','scheduled')),
+    version int NOT NULL DEFAULT 1,
+    created_at timestamptz NOT NULL DEFAULT now(),
+    updated_at timestamptz NOT NULL DEFAULT now(),
+    FOREIGN KEY (org, person) REFERENCES employee(org, id)
+);
+CREATE INDEX IF NOT EXISTS employee_assignment_org_person ON employee_assignment(org, person, status);
+
+-- Personal card fill/update requests (passport / SNILS / INN) with versioned history.
+CREATE TABLE IF NOT EXISTS personal_card_request(
+    id text PRIMARY KEY DEFAULT gen_random_uuid()::text,
+    org text NOT NULL REFERENCES org(id),
+    person text NOT NULL,
+    applicant_login text NOT NULL,
+    req_number text NOT NULL,
+    version int NOT NULL DEFAULT 1,
+    status text NOT NULL DEFAULT 'draft' CHECK (status IN ('draft','submitted','rejected','accepted')),
+    blocks jsonb NOT NULL DEFAULT '{}'::jsonb,
+    rejected_blocks jsonb NOT NULL DEFAULT '{}'::jsonb,
+    hr_comment text,
+    reviewed_by text,
+    reviewed_at timestamptz,
+    submitted_at timestamptz,
+    history jsonb NOT NULL DEFAULT '[]'::jsonb,
+    created_at timestamptz NOT NULL DEFAULT now(),
+    updated_at timestamptz NOT NULL DEFAULT now(),
+    FOREIGN KEY (org, person) REFERENCES employee(org, id),
+    UNIQUE (org, req_number)
+);
+CREATE INDEX IF NOT EXISTS personal_card_request_org_status ON personal_card_request(org, status, created_at DESC);
+CREATE INDEX IF NOT EXISTS personal_card_request_org_login ON personal_card_request(org, applicant_login, created_at DESC);
+
+-- Versioned binary scans attached to a specific personal card block (max 2 MiB each).
+CREATE TABLE IF NOT EXISTS personal_card_scan(
+    id text PRIMARY KEY DEFAULT gen_random_uuid()::text,
+    org text NOT NULL REFERENCES org(id),
+    request_id text NOT NULL REFERENCES personal_card_request(id) ON DELETE CASCADE,
+    version int NOT NULL,
+    block text NOT NULL CHECK (block IN ('passport','snils','inn')),
+    file_name text NOT NULL,
+    mime text NOT NULL CHECK (mime IN ('application/pdf','image/png','image/jpeg')),
+    size_bytes int NOT NULL CHECK (size_bytes > 0 AND size_bytes <= 2097152),
+    content bytea NOT NULL CHECK (octet_length(content) > 0 AND octet_length(content) <= 2097152),
+    uploaded_by text NOT NULL,
+    created_at timestamptz NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS personal_card_scan_req_block ON personal_card_scan(org, request_id, block, version DESC);
+
+-- HR change / transfer / secondary-job / cross-org requests (routes 1C/1P/2C/2P/3C/3P/4C/4P).
+CREATE TABLE IF NOT EXISTS hr_change_request(
+    id text PRIMARY KEY DEFAULT gen_random_uuid()::text,
+    org text NOT NULL REFERENCES org(id),
+    transfer_group_id text,
+    op text NOT NULL CHECK (op IN ('transfer_org','change_job','add_job','add_org')),
+    route_code text NOT NULL CHECK (route_code IN ('1C','1P','2C','2P','3C','3P','4C','4P')),
+    applicant_person text NOT NULL,
+    applicant_login text NOT NULL,
+    applicant_role text NOT NULL,
+    source_assignment_id text,
+    target_org text NOT NULL REFERENCES org(id),
+    target_dept text NOT NULL,
+    target_job text NOT NULL,
+    target_manager_id text,
+    is_manager_role boolean NOT NULL DEFAULT false,
+    effective_date date NOT NULL,
+    end_date date,
+    reason text NOT NULL,
+    basis text,
+    status text NOT NULL DEFAULT 'draft' CHECK (status IN (
+        'draft','submitted','manager_review','hr_processing',
+        'awaiting_signatures','scheduled','applied','returned','rejected','cancelled'
+    )),
+    current_owner_role text NOT NULL DEFAULT 'employee',
+    version int NOT NULL DEFAULT 1,
+    summary jsonb NOT NULL DEFAULT '{}'::jsonb,
+    history jsonb NOT NULL DEFAULT '[]'::jsonb,
+    manager_decided_by text,
+    manager_decided_at timestamptz,
+    hr_decided_by text,
+    hr_decided_at timestamptz,
+    applied_at timestamptz,
+    comment text,
+    created_at timestamptz NOT NULL DEFAULT now(),
+    updated_at timestamptz NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS hr_change_request_org_status ON hr_change_request(org, status, created_at DESC);
+CREATE INDEX IF NOT EXISTS hr_change_request_org_login ON hr_change_request(org, applicant_login, created_at DESC);
+CREATE INDEX IF NOT EXISTS hr_change_request_group ON hr_change_request(transfer_group_id) WHERE transfer_group_id IS NOT NULL;
+
+-- Documents attached to an HR change request (require both signatures before apply).
+CREATE TABLE IF NOT EXISTS hr_change_doc(
+    id text PRIMARY KEY DEFAULT gen_random_uuid()::text,
+    org text NOT NULL REFERENCES org(id),
+    request_id text NOT NULL REFERENCES hr_change_request(id) ON DELETE CASCADE,
+    kind text NOT NULL,
+    title text NOT NULL,
+    doc_number text,
+    version int NOT NULL DEFAULT 1,
+    basis text,
+    employee_signed_at timestamptz,
+    employer_signed_at timestamptz,
+    employer_signer text,
+    ack_at timestamptz,
+    scan_ref text,
+    original_location text,
+    created_at timestamptz NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS hr_change_doc_org_req ON hr_change_doc(org, request_id, created_at ASC);

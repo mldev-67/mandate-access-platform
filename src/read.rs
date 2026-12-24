@@ -760,10 +760,7 @@ async fn view(db: &mut PgConnection, u: &User) -> Result<V> {
     let cases = scalar::<_, V>(&cases_sql)
         .bind(&u.org)
         .bind(&u.person)
-        .bind(matches!(
-            u.role.as_str(),
-            "security" | "hr" | "audit" | "director"
-        ))
+        .bind(matches!(u.role.as_str(), "security" | "hr" | "audit"))
         .bind(matches!(u.role.as_str(), "security" | "hr"))
         .fetch_all(&mut *db)
         .await?;

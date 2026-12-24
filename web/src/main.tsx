@@ -2,6 +2,8 @@ import { Workspace } from './Workspace'
 import { Assistant } from './Assistant'
 import { Archive } from './Archive'
 import { AuthorityCatalogPanel, HrDocumentsPanel, PdChangePanel } from './HrWorkflows'
+import { PersonalCardPanel, HrPersonalCardsQueue } from './PersonalCardForm'
+import { MyAssignmentsPanel, HrCareerQueue, ManagerCareerQueue } from './CareerMoves'
 import { Notify } from './Notify'
 import { Organization, Team, Transfer, Accounts, Database, UnitField, Grafana, VpnInvites } from './Administration'
 import { Audit } from './Audit'
@@ -111,9 +113,9 @@ const basic: Tab[] = ['me', 'mandates', 'access', 'office', 'tickets', 'assistan
 const navigation: Record<string, Tab[]> = {
   sysadmin: ['accounts', 'devices', 'mandates'],
   dba: ['database', 'mandates'],
-  manager: ['team', 'access', 'office', 'powers', 'mandates'],
+  manager: ['me', 'team', 'access', 'office', 'powers', 'mandates'],
   hr: ['dashboard', 'employees', 'seals', 'cases', 'powers', 'mandates'],
-  director: ['sign', 'cases', 'powers', 'mandates', 'shipment'],
+  director: ['sign', 'powers', 'mandates', 'shipment'],
   security: ['control', 'me', 'access', 'devices', 'employees', 'powers', 'seals', 'cases', 'events', 'archive', 'mandates'],
   it: ['tickets', 'equipment', 'mandates'],
   legal: ['mandates', 'seals', 'archive'],
@@ -2160,6 +2162,9 @@ function Portal({ user, onLock }: { user: User; onLock: () => void }) {
         return (
           <>
             <Team data={d} />
+            <div className="hr-subpanel">
+              <ManagerCareerQueue org={org.id} csrf={user.csrf} />
+            </div>
             <Panel title="На согласовании">
               {queue.length ? queue.map(decisions) : <Empty>Нет заявок на доступ</Empty>}
             </Panel>
@@ -2202,19 +2207,27 @@ function Portal({ user, onLock }: { user: User; onLock: () => void }) {
               </div>
             )}
             {isHr && (
-              <div className="hr-subpanel">
-                <PdChangePanel
-                  items={d.pdChanges ?? []}
-                  role={role}
-                  selfId={person}
-                  data={d}
-                  org={org.id}
-                  csrf={user.csrf}
-                  onChanged={() => {
-                    void result.refetch()
-                  }}
-                />
-              </div>
+              <>
+                <div className="hr-subpanel">
+                  <HrPersonalCardsQueue org={org.id} csrf={user.csrf} />
+                </div>
+                <div className="hr-subpanel">
+                  <HrCareerQueue org={org.id} csrf={user.csrf} />
+                </div>
+                <div className="hr-subpanel">
+                  <PdChangePanel
+                    items={d.pdChanges ?? []}
+                    role={role}
+                    selfId={person}
+                    data={d}
+                    org={org.id}
+                    csrf={user.csrf}
+                    onChanged={() => {
+                      void result.refetch()
+                    }}
+                  />
+                </div>
+              </>
             )}
           </>
         )
@@ -2224,13 +2237,29 @@ function Portal({ user, onLock }: { user: User; onLock: () => void }) {
         ) : (
           <>
             {card(self)}
+            {(role === 'employee' || role === 'manager') && (
+              <div className="hr-subpanel">
+                <MyAssignmentsPanel
+                  org={org.homeOrg ?? org.id}
+                  csrf={user.csrf}
+                  role={role}
+                />
+              </div>
+            )}
+            <div className="hr-subpanel">
+              <PersonalCardPanel
+                org={org.homeOrg ?? org.id}
+                csrf={user.csrf}
+                orgTitle={org.id === 'all' ? 'Основной работодатель' : org.title}
+              />
+            </div>
             <div className="hr-subpanel">
               <HrDocumentsPanel
                 items={d.hrDocuments ?? []}
                 role={role}
                 selfId={person}
                 data={d}
-                org={org.id}
+                org={org.homeOrg ?? org.id}
                 csrf={user.csrf}
                 onChanged={() => {
                   void result.refetch()
@@ -2243,7 +2272,7 @@ function Portal({ user, onLock }: { user: User; onLock: () => void }) {
                 role={role}
                 selfId={person}
                 data={d}
-                org={org.id}
+                org={org.homeOrg ?? org.id}
                 csrf={user.csrf}
                 onChanged={() => {
                   void result.refetch()

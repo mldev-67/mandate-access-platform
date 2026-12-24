@@ -163,3 +163,34 @@ BEGIN
           WITH CHECK (org=current_setting(''sever.org'',true))',tab);
     END LOOP;
 END $$;
+
+-- Idempotent backfill of active employee assignments (never reactivates fired/suspended staff).
+INSERT INTO public.employee_assignment(
+    id, org, person, dept, job, manager_id, service_role, basis,
+    valid_from, is_primary, status, version
+)
+SELECT
+    'asg-' || e.org || '-' || e.id,
+    e.org, e.id, e.dept, e.job, e.manager_id, e.role, 'Текущая карточка сотрудника',
+    current_date, true, 'active', 1
+FROM public.employee e
+WHERE e.active AND e.status = 'active' AND (e.fired IS NULL OR e.fired > now())
+ON CONFLICT (id) DO NOTHING;
+
+-- Employee assignments, personal cards, scans, and HR change requests (strictly tenant-isolated under RLS).
+DO $$
+DECLARE
+    tab text;
+BEGIN
+    FOREACH tab IN ARRAY ARRAY[
+        'employee_assignment','personal_card_request','personal_card_scan',
+        'hr_change_request','hr_change_doc'
+    ] LOOP
+        EXECUTE format('GRANT SELECT,INSERT,UPDATE ON public.%I TO portal_web',tab);
+        EXECUTE format('ALTER TABLE public.%I ENABLE ROW LEVEL SECURITY',tab);
+        EXECUTE format('DROP POLICY IF EXISTS tenant ON public.%I',tab);
+        EXECUTE format('CREATE POLICY tenant ON public.%I TO portal_web
+          USING (org=current_setting(''sever.org'',true) OR current_setting(''sever.scope'',true)=''all'')
+          WITH CHECK (org=current_setting(''sever.org'',true))',tab);
+    END LOOP;
+END $$;
