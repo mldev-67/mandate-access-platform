@@ -1,4 +1,22 @@
 use super::*;
+
+const COMPLETED_DISMISSAL_SQL: &str = "\
+c.director_approved_at IS NOT NULL \
+AND c.security_confirmed_at IS NOT NULL \
+AND c.cancelled IS NULL \
+AND c.corrected IS NULL \
+AND c.effective <= now() \
+AND NOT EXISTS(SELECT FROM task t WHERE t.case_id=c.id AND t.closed IS NULL) \
+AND NOT EXISTS(SELECT FROM power p WHERE p.org=c.org AND p.person=c.person AND p.status IN ('registering','revoking'))";
+
+const DISMISSAL_STAGE_EMP_SQL: &str = "(SELECT CASE \
+WHEN c.director_approved_at IS NULL THEN 'awaiting_director' \
+WHEN c.effective > now() THEN 'scheduled' \
+ELSE 'in_progress' END \
+FROM dismissal c WHERE c.org=e.org AND c.person=e.id \
+AND c.cancelled IS NULL AND c.corrected IS NULL \
+ORDER BY c.created DESC LIMIT 1)";
+
 pub async fn network(State(pool): State<PgPool>, h: HeaderMap) -> Result<Json<V>> {
     let mut db = pool.acquire().await?;
     let (login, _) = auth::session(&mut db, &h, false).await?;
@@ -127,12 +145,13 @@ async fn legal_client_view(db: &mut PgConnection, u: &User) -> Result<V> {
         "shipment": {"stage": 0, "stock": 0, "received": null, "act": null},
         "offices": [],
         "myContact": null,
+        "alerts": {"items": [], "unread": 0},
         "self": u.person
     }))
 }
 
 async fn employee_row_json(db: &mut PgConnection, u: &User, id: &str) -> Result<V> {
-    let row = scalar::<_, V>(
+    let sql = format!(
         "SELECT jsonb_build_object(
             'id',e.id,'name',e.name,'job',e.job,'dept',e.dept,'number',e.number,
             'city',e.city,'managerId',e.manager_id,
@@ -140,6 +159,7 @@ async fn employee_row_json(db: &mut PgConnection, u: &User, id: &str) -> Result<
             'requisitesStatus',e.requisites_status,'sourcePage',e.source_page,
             'cert',e.cert,'fired',e.fired,'active',e.active AND (e.fired IS NULL OR e.fired>now()),
             'status',CASE WHEN NOT (e.active AND (e.fired IS NULL OR e.fired>now())) THEN 'fired' ELSE e.status END,
+            'dismissalStage',{DISMISSAL_STAGE_EMP_SQL},
             'leaveReason',e.leave_reason,'leaveUntil',e.leave_until,
             'canSign',c.person IS NOT NULL,'readyToSign',c.signing_power IS NOT NULL,
             'canApprove',a.person IS NOT NULL,'role',e.role,'version',e.version,
@@ -149,15 +169,16 @@ async fn employee_row_json(db: &mut PgConnection, u: &User, id: &str) -> Result<
          LEFT JOIN employee m ON m.org=e.org AND m.id=e.manager_id
          LEFT JOIN elma_rights c ON c.org=e.org AND c.person=e.id AND c.kind='contract'
          LEFT JOIN elma_rights a ON a.org=e.org AND a.person=e.id AND a.kind='approval'
-         WHERE e.org=$1 AND e.id=$3",
-    )
-    .bind(&u.org)
-    .bind(&u.person)
-    .bind(id)
-    .bind(matches!(u.role.as_str(), "hr" | "security"))
-    .fetch_optional(db)
-    .await?
-    .ok_or_else(missing)?;
+         WHERE e.org=$1 AND e.id=$3"
+    );
+    let row = scalar::<_, V>(&sql)
+        .bind(&u.org)
+        .bind(&u.person)
+        .bind(id)
+        .bind(matches!(u.role.as_str(), "hr" | "security"))
+        .fetch_optional(db)
+        .await?
+        .ok_or_else(missing)?;
     Ok(row)
 }
 
@@ -209,9 +230,10 @@ async fn employees_paged(
         "ASC NULLS LAST"
     };
 
-    let total: i64 = scalar(
+    let total_sql = format!(
         "SELECT count(*) FROM employee e
          WHERE e.org=$1 AND ($2 OR e.id=$3)
+           AND NOT EXISTS(SELECT FROM dismissal c WHERE c.org=e.org AND c.person=e.id AND {COMPLETED_DISMISSAL_SQL})
            AND ($4::text IS NULL OR e.dept=$4)
            AND ($5::text IS NULL OR e.city=$5)
            AND ($6='all'
@@ -220,19 +242,20 @@ async fn employees_paged(
                 OR ($6='fired' AND NOT (e.active AND (e.fired IS NULL OR e.fired>now()))))
            AND ($7::text IS NULL
                 OR e.name ILIKE $7 OR e.job ILIKE $7 OR e.number ILIKE $7
-                OR ($8 AND e.inn=$9))",
-    )
-    .bind(&u.org)
-    .bind(u.staff())
-    .bind(&u.person)
-    .bind(dept)
-    .bind(city)
-    .bind(state_filter)
-    .bind(&q_like)
-    .bind(can_search_inn)
-    .bind(q_raw)
-    .fetch_one(&mut *db)
-    .await?;
+                OR ($8 AND e.inn=$9))"
+    );
+    let total: i64 = scalar(&total_sql)
+        .bind(&u.org)
+        .bind(u.staff())
+        .bind(&u.person)
+        .bind(dept)
+        .bind(city)
+        .bind(state_filter)
+        .bind(&q_like)
+        .bind(can_search_inn)
+        .bind(q_raw)
+        .fetch_one(&mut *db)
+        .await?;
 
     let list_sql = format!(
         "SELECT jsonb_build_object(
@@ -241,6 +264,7 @@ async fn employees_paged(
             'requisitesStatus',e.requisites_status,
             'cert',e.cert,'fired',e.fired,'active',e.active AND (e.fired IS NULL OR e.fired>now()),
             'status',CASE WHEN NOT (e.active AND (e.fired IS NULL OR e.fired>now())) THEN 'fired' ELSE e.status END,
+            'dismissalStage',{DISMISSAL_STAGE_EMP_SQL},
             'leaveReason',e.leave_reason,'leaveUntil',e.leave_until,
             'canSign',c.person IS NOT NULL,'readyToSign',c.signing_power IS NOT NULL,
             'canApprove',a.person IS NOT NULL,'role',e.role,'version',e.version,
@@ -255,6 +279,7 @@ async fn employees_paged(
          LEFT JOIN elma_rights c ON c.org=e.org AND c.person=e.id AND c.kind='contract'
          LEFT JOIN elma_rights a ON a.org=e.org AND a.person=e.id AND a.kind='approval'
          WHERE e.org=$1 AND ($2 OR e.id=$3)
+           AND NOT EXISTS(SELECT FROM dismissal c WHERE c.org=e.org AND c.person=e.id AND {COMPLETED_DISMISSAL_SQL})
            AND ($4::text IS NULL OR e.dept=$4)
            AND ($5::text IS NULL OR e.city=$5)
            AND ($6='all'
@@ -314,33 +339,37 @@ async fn people_search(
         .map(|s| s.trim())
         .filter(|s| !s.is_empty())
         .map(|s| format!("%{s}%"));
-    let total: i64 = scalar(
-        "SELECT count(*) FROM employed
-         WHERE org=$1
-           AND ($2::text IS NULL OR dept=$2)
-           AND ($3::text IS NULL OR name ILIKE $3 OR number ILIKE $3 OR job ILIKE $3)",
-    )
-    .bind(&u.org)
-    .bind(dept)
-    .bind(&q_like)
-    .fetch_one(&mut *db)
-    .await?;
-    let items = scalar::<_, V>(
-        "SELECT jsonb_build_object('id',id,'name',name,'job',job,'dept',dept,'city',city,'number',number)
-         FROM employed
-         WHERE org=$1
-           AND ($2::text IS NULL OR dept=$2)
-           AND ($3::text IS NULL OR name ILIKE $3 OR number ILIKE $3 OR job ILIKE $3)
-         ORDER BY name, id
-         LIMIT $4 OFFSET $5",
-    )
-    .bind(&u.org)
-    .bind(dept)
-    .bind(&q_like)
-    .bind(limit)
-    .bind(offset)
-    .fetch_all(db)
-    .await?;
+    let total_sql = format!(
+        "SELECT count(*) FROM employed e
+         WHERE e.org=$1
+           AND NOT EXISTS(SELECT FROM dismissal c WHERE c.org=e.org AND c.person=e.id AND {COMPLETED_DISMISSAL_SQL})
+           AND ($2::text IS NULL OR e.dept=$2)
+           AND ($3::text IS NULL OR e.name ILIKE $3 OR e.number ILIKE $3 OR e.job ILIKE $3)"
+    );
+    let total: i64 = scalar(&total_sql)
+        .bind(&u.org)
+        .bind(dept)
+        .bind(&q_like)
+        .fetch_one(&mut *db)
+        .await?;
+    let items_sql = format!(
+        "SELECT jsonb_build_object('id',e.id,'name',e.name,'job',e.job,'dept',e.dept,'city',e.city,'number',e.number)
+         FROM employed e
+         WHERE e.org=$1
+           AND NOT EXISTS(SELECT FROM dismissal c WHERE c.org=e.org AND c.person=e.id AND {COMPLETED_DISMISSAL_SQL})
+           AND ($2::text IS NULL OR e.dept=$2)
+           AND ($3::text IS NULL OR e.name ILIKE $3 OR e.number ILIKE $3 OR e.job ILIKE $3)
+         ORDER BY e.name, e.id
+         LIMIT $4 OFFSET $5"
+    );
+    let items = scalar::<_, V>(&items_sql)
+        .bind(&u.org)
+        .bind(dept)
+        .bind(&q_like)
+        .bind(limit)
+        .bind(offset)
+        .fetch_all(db)
+        .await?;
     Ok(json!({ "items": items, "total": total, "limit": limit, "offset": offset }))
 }
 
@@ -375,7 +404,7 @@ async fn view(db: &mut PgConnection, u: &User) -> Result<V> {
 
     let mandates=scalar::<_,V>("select to_jsonb(m)-'operator' || jsonb_build_object('status',coalesce(p.status,m.stage),'note',coalesce(m.comment,p.receipt)) from mandate_request m left join power p on m.power=p.id where m.org=$1 and (m.person=$2 or $3) order by m.created desc").bind(&u.org).bind(&u.person).bind(u.staff()||u.role=="legal").fetch_all(&mut *db).await?;
     let emp = if is_large {
-        scalar::<_, V>(
+        let emp_sql = format!(
             "SELECT jsonb_build_object(
                 'id',e.id,'name',e.name,'job',e.job,'dept',e.dept,'number',e.number,
                 'city',e.city,'managerId',e.manager_id,
@@ -383,6 +412,7 @@ async fn view(db: &mut PgConnection, u: &User) -> Result<V> {
                 'requisitesStatus',e.requisites_status,
                 'cert',e.cert,'fired',e.fired,'active',e.active AND (e.fired IS NULL OR e.fired>now()),
                 'status',CASE WHEN NOT (e.active AND (e.fired IS NULL OR e.fired>now())) THEN 'fired' ELSE e.status END,
+                'dismissalStage',{DISMISSAL_STAGE_EMP_SQL},
                 'leaveReason',e.leave_reason,'leaveUntil',e.leave_until,
                 'canSign',c.person IS NOT NULL,'readyToSign',c.signing_power IS NOT NULL,
                 'canApprove',a.person IS NOT NULL,'role',e.role,'version',e.version,
@@ -392,7 +422,9 @@ async fn view(db: &mut PgConnection, u: &User) -> Result<V> {
              LEFT JOIN employee m ON m.org=e.org AND m.id=e.manager_id
              LEFT JOIN elma_rights c ON c.org=e.org AND c.person=e.id AND c.kind='contract'
              LEFT JOIN elma_rights a ON a.org=e.org AND a.person=e.id AND a.kind='approval'
-             WHERE e.org=$1 AND (
+             WHERE e.org=$1
+               AND NOT EXISTS(SELECT FROM dismissal c WHERE c.org=e.org AND c.person=e.id AND {COMPLETED_DISMISSAL_SQL})
+               AND (
                 e.id=$2
                 OR ($3 AND (
                     e.id IN (SELECT person FROM mandate_request WHERE org=$1)
@@ -407,16 +439,17 @@ async fn view(db: &mut PgConnection, u: &User) -> Result<V> {
                 ))
              )
              ORDER BY e.fired NULLS FIRST,e.name,e.id
-             LIMIT 200",
-        )
-        .bind(&u.org)
-        .bind(&u.person)
-        .bind(u.staff())
-        .bind(matches!(u.role.as_str(), "hr" | "security"))
-        .fetch_all(&mut *db)
-        .await?
+             LIMIT 200"
+        );
+        scalar::<_, V>(&emp_sql)
+            .bind(&u.org)
+            .bind(&u.person)
+            .bind(u.staff())
+            .bind(matches!(u.role.as_str(), "hr" | "security"))
+            .fetch_all(&mut *db)
+            .await?
     } else {
-        scalar::<_, V>(
+        let emp_sql = format!(
             "SELECT jsonb_build_object(
                 'id',e.id,'name',e.name,'job',e.job,'dept',e.dept,'number',e.number,
                 'city',e.city,'managerId',e.manager_id,
@@ -424,6 +457,7 @@ async fn view(db: &mut PgConnection, u: &User) -> Result<V> {
                 'requisitesStatus',e.requisites_status,
                 'cert',e.cert,'fired',e.fired,'active',e.active AND (e.fired IS NULL OR e.fired>now()),
                 'status',CASE WHEN NOT (e.active AND (e.fired IS NULL OR e.fired>now())) THEN 'fired' ELSE e.status END,
+                'dismissalStage',{DISMISSAL_STAGE_EMP_SQL},
                 'leaveReason',e.leave_reason,'leaveUntil',e.leave_until,
                 'canSign',c.person IS NOT NULL,'readyToSign',c.signing_power IS NOT NULL,
                 'canApprove',a.person IS NOT NULL,'role',e.role,'version',e.version,
@@ -433,14 +467,18 @@ async fn view(db: &mut PgConnection, u: &User) -> Result<V> {
              LEFT JOIN employee m ON m.org=e.org AND m.id=e.manager_id
              LEFT JOIN elma_rights c ON c.org=e.org AND c.person=e.id AND c.kind='contract'
              LEFT JOIN elma_rights a ON a.org=e.org AND a.person=e.id AND a.kind='approval'
-             WHERE e.org=$1 AND ($3 OR e.id=$2) ORDER BY e.fired NULLS FIRST,e.name,e.id",
-        )
-        .bind(&u.org)
-        .bind(&u.person)
-        .bind(u.staff())
-        .bind(matches!(u.role.as_str(), "hr" | "security"))
-        .fetch_all(&mut *db)
-        .await?
+             WHERE e.org=$1
+               AND NOT EXISTS(SELECT FROM dismissal c WHERE c.org=e.org AND c.person=e.id AND {COMPLETED_DISMISSAL_SQL})
+               AND ($3 OR e.id=$2)
+             ORDER BY e.fired NULLS FIRST,e.name,e.id"
+        );
+        scalar::<_, V>(&emp_sql)
+            .bind(&u.org)
+            .bind(&u.person)
+            .bind(u.staff())
+            .bind(matches!(u.role.as_str(), "hr" | "security"))
+            .fetch_all(&mut *db)
+            .await?
     };
     let approval_done: bool = scalar(
         "SELECT EXISTS(SELECT FROM elma_rights WHERE org=$1 AND person=$2
@@ -489,30 +527,101 @@ async fn view(db: &mut PgConnection, u: &User) -> Result<V> {
          ORDER BY r.created DESC").await?
     };
     let tasks=many(db,u,"select to_jsonb(t) from task t where org=$1 and ($3 or person=$2) order by closed nulls first").await?;
-    let cases=scalar::<_,V>(
+    let cases_sql = format!(
         "SELECT to_jsonb(c) || jsonb_build_object(
             'order',c.order_no,'cancelledBy',c.cancelled_by,'cancelReason',c.cancel_reason,
             'correctedAt',c.corrected,'correctionStatus',r.status,'correctionNo',r.number,
             'correctionReason',CASE WHEN $3 THEN r.reason END,
             'correctionComment',CASE WHEN $3 THEN r.comment END,
             'replacementProfile',CASE WHEN $4 THEN r.replacement_profile END,
-            'pending',c.cancelled IS NULL AND c.corrected IS NULL AND (c.effective>now()
-                 OR EXISTS(SELECT FROM task t WHERE t.case_id=c.id AND t.closed IS NULL)
-                 OR EXISTS(SELECT FROM power p WHERE p.person=c.person AND status IN('registering','revoking'))),
-            'mail',(SELECT result FROM operation WHERE kind='mail' AND case_id=c.id),
-            'counterpartyTotal',(SELECT count(*) FROM counterparty_notice cn WHERE cn.org=c.org AND cn.case_id=c.id),
+            'directorApprovedAt',c.director_approved_at,
+            'directorApprovedBy',c.director_approved_by,
+            'directorRejectedAt',c.director_rejected_at,
+            'directorRejectedBy',c.director_rejected_by,
+            'directorRejectReason',c.director_reject_reason,
+            'stage',CASE
+                WHEN c.cancelled IS NOT NULL THEN 'cancelled'
+                WHEN c.corrected IS NOT NULL THEN 'corrected'
+                WHEN {COMPLETED_DISMISSAL_SQL} THEN 'completed'
+                WHEN c.director_approved_at IS NULL THEN 'awaiting_director'
+                WHEN c.effective > now() THEN 'scheduled'
+                ELSE 'in_progress'
+            END,
+            'pending',c.cancelled IS NULL AND c.corrected IS NULL AND (
+                c.director_approved_at IS NULL
+                OR c.effective>now()
+                OR EXISTS(SELECT FROM task t WHERE t.case_id=c.id AND t.closed IS NULL)
+                OR EXISTS(SELECT FROM power p WHERE p.org=c.org AND p.person=c.person AND p.status IN('registering','revoking'))
+            ),
+            'mail',pr.mail_state,
+            'counterpartyTotal',pr.cp_total,
             'counterpartySent',(SELECT count(*) FROM counterparty_notice cn WHERE cn.org=c.org AND cn.case_id=c.id AND cn.status IN ('sent','confirmed')),
             'counterpartyCriticalPending',(SELECT count(*) FROM counterparty_notice cn JOIN counterparty cp ON cp.id=cn.counterparty_id WHERE cn.org=c.org AND cn.case_id=c.id AND cn.status='pending' AND cp.criticality='high'),
             'counterpartyLastAt',(SELECT max(cn.notified_at) FROM counterparty_notice cn WHERE cn.org=c.org AND cn.case_id=c.id),
             'rpaTaskId',(SELECT t.id FROM task t WHERE t.org=c.org AND t.case_id=c.id AND t.kind='revoke_automation' LIMIT 1),
             'rpaDone',(SELECT t.closed IS NOT NULL FROM task t WHERE t.org=c.org AND t.case_id=c.id AND t.kind='revoke_automation' LIMIT 1),
             'securityConfirmedAt',c.security_confirmed_at,
-            'securityConfirmedBy',c.security_confirmed_by)
-         FROM dismissal c LEFT JOIN LATERAL (
+            'securityConfirmedBy',c.security_confirmed_by,
+            'progress',jsonb_build_object(
+                'powersTotal',pr.powers_total,
+                'powersDone',pr.powers_done,
+                'sealsTotal',pr.seals_total,
+                'sealsDone',pr.seals_done,
+                'equipmentTotal',pr.equipment_total,
+                'equipmentDone',pr.equipment_done,
+                'rpaTotal',pr.rpa_total,
+                'rpaDone',pr.rpa_done,
+                'counterpartyTotal',pr.cp_total,
+                'counterpartyDone',pr.cp_done,
+                'mailDone',pr.mail_done,
+                'mailState',pr.mail_state,
+                'securityConfirmed',c.security_confirmed_at IS NOT NULL,
+                'percent',LEAST(100, round(
+                    100.0 * (
+                        (CASE WHEN c.director_approved_at IS NOT NULL THEN 1 ELSE 0 END)
+                        + pr.powers_done + pr.seals_done + pr.equipment_done
+                        + pr.rpa_done + pr.cp_done
+                        + (CASE WHEN pr.mail_done THEN 1 ELSE 0 END)
+                        + (CASE WHEN c.security_confirmed_at IS NOT NULL THEN 1 ELSE 0 END)
+                    ) / GREATEST(1,
+                        3 + pr.powers_total + pr.seals_total + pr.equipment_total
+                        + pr.rpa_total + pr.cp_total
+                    )
+                )::int)
+            ))
+         FROM dismissal c
+         LEFT JOIN LATERAL (
             SELECT * FROM correction WHERE case_id=c.id ORDER BY id DESC LIMIT 1
-         ) r ON true WHERE c.org=$1 AND ($3 OR c.person=$2) ORDER BY c.created DESC"
-    ).bind(&u.org).bind(&u.person).bind(matches!(u.role.as_str(),"security"|"hr"|"audit"))
-     .bind(matches!(u.role.as_str(),"security"|"hr")).fetch_all(&mut *db).await?;
+         ) r ON true
+         LEFT JOIN LATERAL (
+            SELECT
+                (SELECT count(*) FROM task t WHERE t.case_id=c.id AND t.kind='revoke') AS powers_total,
+                (SELECT count(*) FROM task t WHERE t.case_id=c.id AND t.kind='revoke' AND t.closed IS NOT NULL) AS powers_done,
+                (SELECT count(*) FROM task t WHERE t.case_id=c.id AND t.kind='receive') AS seals_total,
+                (SELECT count(*) FROM task t WHERE t.case_id=c.id AND t.kind='receive' AND t.closed IS NOT NULL) AS seals_done,
+                (SELECT count(*) FROM task t WHERE t.case_id=c.id AND t.kind='return') AS equipment_total,
+                (SELECT count(*) FROM task t WHERE t.case_id=c.id AND t.kind='return' AND t.closed IS NOT NULL) AS equipment_done,
+                (SELECT count(*) FROM task t WHERE t.case_id=c.id AND t.kind='revoke_automation') AS rpa_total,
+                (SELECT count(*) FROM task t WHERE t.case_id=c.id AND t.kind='revoke_automation' AND t.closed IS NOT NULL) AS rpa_done,
+                (SELECT count(*) FROM counterparty_notice cn WHERE cn.org=c.org AND cn.case_id=c.id) AS cp_total,
+                (SELECT count(*) FROM counterparty_notice cn WHERE cn.org=c.org AND cn.case_id=c.id AND cn.status IN ('sent','confirmed','skipped')) AS cp_done,
+                EXISTS(SELECT FROM operation o WHERE o.case_id=c.id AND o.kind='mail' AND o.done IS NOT NULL) AS mail_done,
+                (SELECT o.result FROM operation o WHERE o.case_id=c.id AND o.kind='mail' LIMIT 1) AS mail_state
+         ) pr ON true
+         WHERE c.org=$1 AND ($3 OR c.person=$2)
+           AND NOT ({COMPLETED_DISMISSAL_SQL})
+         ORDER BY c.created DESC"
+    );
+    let cases = scalar::<_, V>(&cases_sql)
+        .bind(&u.org)
+        .bind(&u.person)
+        .bind(matches!(
+            u.role.as_str(),
+            "security" | "hr" | "audit" | "director"
+        ))
+        .bind(matches!(u.role.as_str(), "security" | "hr"))
+        .fetch_all(&mut *db)
+        .await?;
     let devices = if matches!(u.role.as_str(), "security" | "sysadmin") {
         scalar::<_,V>("select jsonb_build_object('profile',profile,'name',name,'ip',ip,'revoked',revoked,'checked',checked,'connected',confirmed,
          'manageable',d.login<>$2 AND ($3 OR NOT EXISTS(
@@ -537,29 +646,37 @@ async fn view(db: &mut PgConnection, u: &User) -> Result<V> {
             .fetch_all(&mut *db)
             .await?;
     let people = if is_large {
-        scalar::<_, V>(
-            "SELECT jsonb_build_object('id',id,'name',name,'job',job,'dept',dept,'city',city,'number',number)
-             FROM employed
-             WHERE org=$1 AND (
-                id=$2
-                OR id IN (SELECT manager FROM department WHERE org=$1 AND manager IS NOT NULL)
-                OR id IN (SELECT person FROM mandate_request WHERE org=$1)
-                OR id IN (SELECT person FROM power WHERE org=$1)
-                OR id IN (SELECT person FROM seal WHERE org=$1 AND person IS NOT NULL)
+        let people_sql = format!(
+            "SELECT jsonb_build_object('id',e.id,'name',e.name,'job',e.job,'dept',e.dept,'city',e.city,'number',e.number)
+             FROM employed e
+             WHERE e.org=$1
+               AND NOT EXISTS(SELECT FROM dismissal c WHERE c.org=e.org AND c.person=e.id AND {COMPLETED_DISMISSAL_SQL})
+               AND (
+                e.id=$2
+                OR e.id IN (SELECT manager FROM department WHERE org=$1 AND manager IS NOT NULL)
+                OR e.id IN (SELECT person FROM mandate_request WHERE org=$1)
+                OR e.id IN (SELECT person FROM power WHERE org=$1)
+                OR e.id IN (SELECT person FROM seal WHERE org=$1 AND person IS NOT NULL)
              )
-             ORDER BY name, id LIMIT 100",
-        )
-        .bind(&u.org)
-        .bind(&u.person)
-        .fetch_all(&mut *db)
-        .await?
+             ORDER BY e.name, e.id LIMIT 100"
+        );
+        scalar::<_, V>(&people_sql)
+            .bind(&u.org)
+            .bind(&u.person)
+            .fetch_all(&mut *db)
+            .await?
     } else {
-        scalar::<_, V>(
-            "select jsonb_build_object('id',id,'name',name,'job',job,'dept',dept,'city',city,'number',number) from employed where org=$1 order by name,id",
-        )
-        .bind(&u.org)
-        .fetch_all(&mut *db)
-        .await?
+        let people_sql = format!(
+            "SELECT jsonb_build_object('id',e.id,'name',e.name,'job',e.job,'dept',e.dept,'city',e.city,'number',e.number)
+             FROM employed e
+             WHERE e.org=$1
+               AND NOT EXISTS(SELECT FROM dismissal c WHERE c.org=e.org AND c.person=e.id AND {COMPLETED_DISMISSAL_SQL})
+             ORDER BY e.name, e.id"
+        );
+        scalar::<_, V>(&people_sql)
+            .bind(&u.org)
+            .fetch_all(&mut *db)
+            .await?
     };
     let shipment: V = scalar("select to_jsonb(s)-'signer'-'power' from shipment s")
         .fetch_one(&mut *db)
@@ -627,6 +744,26 @@ async fn view(db: &mut PgConnection, u: &User) -> Result<V> {
     .bind(&u.person)
     .fetch_optional(&mut *db)
     .await?;
+    let alerts_items = scalar::<_, V>(
+        "SELECT jsonb_build_object(
+            'id', n.id, 'title', n.title, 'body', n.body, 'kind', n.kind,
+            'linkTab', n.link_tab, 'linkId', n.link_id, 'createdAt', n.created_at,
+            'read', EXISTS(SELECT FROM portal_notice_read r WHERE r.login=$4 AND r.notice_id=n.id)
+         )
+         FROM portal_notice n
+         WHERE n.org=$1
+           AND n.created_at >= now() - interval '48 hours'
+           AND (n.recipient_person=$2 OR n.recipient_role=$3)
+         ORDER BY n.created_at DESC, n.id DESC
+         LIMIT 40",
+    )
+    .bind(&u.org)
+    .bind(&u.person)
+    .bind(&u.role)
+    .bind(&u.login)
+    .fetch_all(&mut *db)
+    .await?;
+    let alerts_unread = alerts_items.iter().filter(|x| x["read"] == false).count();
     Ok(json!({
         "isLegalClientView": false,
         "isLargeOrg": is_large,
@@ -655,6 +792,7 @@ async fn view(db: &mut PgConnection, u: &User) -> Result<V> {
         "shipment":shipment,
         "offices":offices,
         "myContact":my_contact,
+        "alerts": {"items": alerts_items, "unread": alerts_unread},
         "self":u.person
     }))
 }

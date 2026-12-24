@@ -15,6 +15,7 @@ import {
 } from './model'
 import { Badge, Empty, Panel, SearchBar } from './ui'
 import { FnsPanel } from './Fns'
+import { DismissalProgressBar, dismissalStageInfo } from './Dismissal'
 
 type KpiDef<T extends string> = {
   id: T
@@ -113,9 +114,9 @@ export function DirectorDashboard({
   confirm: (f: Form) => void
   openPower: (id: string) => void
   newMandate: (m?: Mandate, requestedScope?: string) => void
-  goTab: (tab: 'powers' | 'mandates' | 'shipment' | 'structure' | 'workspace') => void
+  goTab: (tab: 'cases' | 'powers' | 'mandates' | 'shipment' | 'structure' | 'workspace') => void
 }) {
-  type DirTab = 'sign' | 'fns' | 'expiring' | 'active' | 'all'
+  type DirTab = 'sign' | 'dismissals' | 'fns' | 'expiring' | 'active' | 'all'
   const [view, setView] = useState<DirTab>('sign')
   const [q, setQ] = useState('')
   const [selected, setSelected] = useState<Record<string, boolean>>({})
@@ -130,11 +131,12 @@ export function DirectorDashboard({
   const drafts = d.powers.filter(
     (p) => p.status === 'draft' && d.employees.find((e) => e.id === p.person)?.active !== false,
   )
+  const pendingDismissals = d.cases.filter((c) => c.stage === 'awaiting_director' && !c.cancelled)
   const waitingFns = d.powers.filter((p) => p.status === 'registering' || p.status === 'revoking')
   const expiring = d.powers.filter((p) => p.status === 'active' && p.until_date <= after(30))
   const activePowers = d.powers.filter((p) => p.status === 'active')
 
-  const listByTab: Record<DirTab, Power[]> = {
+  const listByTab: Record<Exclude<DirTab, 'dismissals'>, Power[]> = {
     sign: drafts,
     fns: waitingFns,
     expiring,
@@ -142,11 +144,19 @@ export function DirectorDashboard({
     all: d.powers,
   }
 
-  const filtered = listByTab[view].filter((p) => {
-    const emp = d.employees.find((e) => e.id === p.person)
-    const req = d.mandates.find((m) => m.power === p.id)
-    return matchText(p.id, emp?.name, emp?.number, emp?.job, emp?.dept, org.title, p.scope, req?.exclusions, state(p))
+  const filteredDismissals = pendingDismissals.filter((c) => {
+    const emp = d.employees.find((e) => e.id === c.person)
+    return matchText(c.id, c.order, c.reason, emp?.name, emp?.number, emp?.job, emp?.dept, org.title)
   })
+
+  const filtered =
+    view === 'dismissals'
+      ? []
+      : listByTab[view].filter((p) => {
+          const emp = d.employees.find((e) => e.id === p.person)
+          const req = d.mandates.find((m) => m.power === p.id)
+          return matchText(p.id, emp?.name, emp?.number, emp?.job, emp?.dept, org.title, p.scope, req?.exclusions, state(p))
+        })
 
   const visibleDrafts = filtered.filter((p) => p.status === 'draft')
   const selectedIds = visibleDrafts.map((p) => p.id).filter((id) => selected[id])
@@ -179,6 +189,7 @@ export function DirectorDashboard({
 
   const hintByTab: Record<DirTab, string> = {
     sign: 'Проверьте сотрудника, компанию и полномочия — подпись в один клик',
+    dismissals: 'Подтвердите или отклоните приказы об увольнении от отдела кадров',
     fns: 'Отправлены в ФНС, ожидается квитанция регистрации или отзыва',
     expiring: 'Срок действия истекает в ближайшие 30 дней',
     active: 'Действующие доверенности, подтверждённые ФНС',
@@ -213,6 +224,13 @@ export function DirectorDashboard({
             value: drafts.length,
             sub: 'Проверены юристом',
             tone: drafts.length > 0 ? 'warn' : 'ok',
+          },
+          {
+            id: 'dismissals',
+            label: 'Увольнения',
+            value: pendingDismissals.length,
+            sub: 'Ждут подтверждения',
+            tone: pendingDismissals.length > 0 ? 'bad' : 'ok',
           },
           {
             id: 'fns',
@@ -265,7 +283,7 @@ export function DirectorDashboard({
               </label>
             )}
             <span>
-              {hintByTab[view]} · найдено {filtered.length}
+              {hintByTab[view]} · найдено {view === 'dismissals' ? filteredDismissals.length : filtered.length}
             </span>
           </div>
           {selectedIds.length > 0 && (
@@ -287,7 +305,86 @@ export function DirectorDashboard({
         </div>
       </section>
 
-      {filtered.length ? (
+      {view === 'dismissals' ? (
+        filteredDismissals.length ? (
+          <section className="cmd-list" aria-live="polite">
+            {filteredDismissals.map((c) => {
+              const emp = d.employees.find((e) => e.id === c.person)
+              return (
+                <article key={c.id} className="cmd-row">
+                  <div className="cmd-row-who">
+                    <div className="cmd-row-who-body">
+                      <button type="button" className="cmd-row-title" onClick={() => goTab('cases')}>
+                        {emp?.name ?? name(c.person)}
+                      </button>
+                      <span className="cmd-row-sub">
+                        {[emp?.job, emp?.dept, emp?.number].filter(Boolean).join(' · ')}
+                      </span>
+                      <div className="cmd-chips">
+                        <span className="cmd-chip">{org.title}</span>
+                        <span className="cmd-chip muted">Приказ {c.order}</span>
+                      </div>
+                    </div>
+                  </div>
+                  <div className="cmd-row-mid">
+                    <span className="cmd-scope">{c.reason}</span>
+                    <div className="cmd-meta-row">
+                      <span>
+                        Дата действия: <strong>{time(c.effective)}</strong>
+                      </span>
+                    </div>
+                  </div>
+                  <div className="cmd-row-side">
+                    <Badge tone="warn">Ждёт подтверждения</Badge>
+                    <div className="cmd-row-actions">
+                      <button type="button" onClick={() => goTab('cases')}>
+                        Подробнее
+                      </button>
+                      <button
+                        type="button"
+                        className="danger"
+                        disabled={busy}
+                        onClick={() =>
+                          confirm({
+                            title: 'Отклонить увольнение?',
+                            help:
+                              (emp?.name ?? name(c.person)) +
+                              ' · Приказ ' +
+                              c.order +
+                              '. Укажите причину отклонения для отдела кадров.',
+                            path: 'cases/' + c.id + '/director-reject',
+                            submit: 'Отклонить',
+                            fields: [['comment', 'Причина отклонения', 'textarea']],
+                            danger: true,
+                          })
+                        }
+                      >
+                        Отклонить
+                      </button>
+                      <button
+                        type="button"
+                        className="primary"
+                        disabled={busy}
+                        onClick={() => void send('cases/' + c.id + '/director-approve', {})}
+                      >
+                        Подтвердить увольнение
+                      </button>
+                    </div>
+                  </div>
+                </article>
+              )
+            })}
+          </section>
+        ) : (
+          <Panel>
+            <Empty>
+              {pendingDismissals.length
+                ? 'По запросу ничего не найдено'
+                : 'Приказов об увольнении, ожидающих подтверждения, нет'}
+            </Empty>
+          </Panel>
+        )
+      ) : filtered.length ? (
         <section className="cmd-list" aria-live="polite">
           {filtered.map((p) => {
             const emp = d.employees.find((e) => e.id === p.person)
@@ -412,13 +509,16 @@ export function DirectorDashboard({
       ) : (
         <Panel>
           <Empty>
-            {listByTab[view].length ? 'По запросу ничего не найдено' : 'В этом разделе сейчас пусто'}
+            {listByTab[view].length
+              ? 'По запросу ничего не найдено'
+              : 'В этом разделе сейчас пусто'}
           </Empty>
         </Panel>
       )}
 
       <QuickLinks
         links={[
+          { label: 'Увольнения', onClick: () => goTab('cases') },
           { label: 'Доверенности', onClick: () => goTab('powers') },
           { label: 'Заявки на МЧД', onClick: () => goTab('mandates') },
           ...(org.dataset !== 'meridian'
@@ -574,7 +674,15 @@ export function HrDashboard({
             {filteredCases.map((c) => {
               const emp = d.employees.find((e) => e.id === c.person)
               const openCnt = openTasksCount(c)
-              const future = new Date(c.effective) > new Date()
+              const future = c.stage !== 'awaiting_director' && new Date(c.effective) > new Date()
+              const info = dismissalStageInfo(c)
+              const badgeLabel =
+                c.stage === 'awaiting_director'
+                  ? 'Ждёт директора'
+                  : c.stage === 'in_progress'
+                    ? `В процессе · ${Math.round(c.progress?.percent ?? 0)}%`
+                    : info.label
+              const badgeTone = c.stage === 'awaiting_director' ? 'warn' : info.tone
               return (
                 <article key={c.id} className="cmd-row">
                   <div className="cmd-row-who">
@@ -597,11 +705,14 @@ export function HrDashboard({
                   </div>
                   <div className="cmd-row-mid">
                     <span className="cmd-scope">{c.reason}</span>
+                    {c.stage === 'in_progress' && c.progress && (
+                      <DismissalProgressBar progress={c.progress} compact />
+                    )}
                     <div className="cmd-meta-row">
                       <span>
                         Дата: <strong>{time(c.effective)}</strong>
                       </span>
-                      <span>Открытых задач: {openCnt}</span>
+                      {c.stage !== 'awaiting_director' && <span>Открытых задач: {openCnt}</span>}
                       {(c.counterpartyTotal ?? 0) > 0 && (
                         <span>
                           Контрагенты: {c.counterpartySent ?? 0}/{c.counterpartyTotal}
@@ -610,30 +721,12 @@ export function HrDashboard({
                     </div>
                   </div>
                   <div className="cmd-row-side">
-                    <Badge
-                      tone={
-                        future
-                          ? 'warn'
-                          : c.correctionStatus === 'pending'
-                            ? 'warn'
-                            : c.pending
-                              ? 'bad'
-                              : 'ok'
-                      }
-                    >
-                      {future
-                        ? 'Ожидает даты'
-                        : c.correctionStatus === 'pending'
-                          ? 'Исправление у ИБ'
-                          : c.pending
-                            ? 'Ожидает исполнения'
-                            : 'Дело закрыто'}
-                    </Badge>
+                    <Badge tone={badgeTone}>{badgeLabel}</Badge>
                     <div className="cmd-row-actions">
                       <button type="button" onClick={() => goTab('cases')}>
                         Подробнее
                       </button>
-                      {future && (
+                      {(c.stage === 'awaiting_director' || future) && (
                         <button
                           type="button"
                           className="danger"
@@ -644,12 +737,12 @@ export function HrDashboard({
                               path: 'employments/' + c.person + '/cancel',
                               fields: [['reasonCode', 'Причина отмены', 'textarea']],
                               body: { orderNo: c.order },
-                              submit: 'Отменить приказ',
+                              submit: c.stage === 'awaiting_director' ? 'Отменить заявку' : 'Отменить приказ',
                               danger: true,
                             })
                           }
                         >
-                          Отменить приказ
+                          {c.stage === 'awaiting_director' ? 'Отменить заявку' : 'Отменить приказ'}
                         </button>
                       )}
                     </div>

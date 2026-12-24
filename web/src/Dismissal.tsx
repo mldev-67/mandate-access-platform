@@ -1,12 +1,137 @@
 import { useState } from 'react'
 import { FontAwesomeIcon } from '@fortawesome/react-fontawesome'
-import { faChevronDown } from '@fortawesome/free-solid-svg-icons'
-import { type Data, type Person, type Form, type Dismissal, time } from './model'
+import { faChevronDown, faCheck } from '@fortawesome/free-solid-svg-icons'
+import {
+  type Data,
+  type Person,
+  type Form,
+  type Dismissal,
+  type DismissalProgress,
+  time,
+} from './model'
 import { Badge } from './ui'
 import { CounterpartyNotices } from './Counterparties'
 
 const warning =
   'Восстановится только базовая роль сотрудника. Прежние права и отозванные ключи VPN останутся отключёнными. Для замены отозванной МЧД нужна новая заявка.'
+
+export function dismissalStageInfo(c: Dismissal): {
+  label: string
+  tone: 'ok' | 'warn' | 'bad' | 'neutral' | ''
+} {
+  const future = new Date(c.effective) > new Date()
+  if (c.cancelled || c.stage === 'cancelled') {
+    return c.directorRejectedAt
+      ? { label: 'Отклонено директором', tone: 'bad' }
+      : { label: 'Приказ отменён', tone: 'neutral' }
+  }
+  if (c.stage === 'awaiting_director') {
+    return { label: 'Ждёт подтверждения директора', tone: 'warn' }
+  }
+  if (c.stage === 'scheduled' || (!c.stage && future)) {
+    return { label: 'Ожидает даты', tone: 'warn' }
+  }
+  if (c.correctionStatus === 'approved' || c.stage === 'corrected') {
+    return { label: 'Запись исправлена', tone: 'neutral' }
+  }
+  if (c.correctionStatus === 'pending') {
+    return { label: 'У ИБ', tone: 'warn' }
+  }
+  if (c.correctionStatus === 'rejected') {
+    return { label: 'Исправление отклонено', tone: 'bad' }
+  }
+  if (c.stage === 'completed') {
+    return { label: 'Дело закрыто', tone: 'ok' }
+  }
+  if (c.stage === 'in_progress') {
+    const pct = Math.max(0, Math.min(100, Math.round(c.progress?.percent ?? 0)))
+    return {
+      label: `В процессе · ${pct}%`,
+      tone: c.pending ? 'warn' : 'ok',
+    }
+  }
+  return c.pending
+    ? { label: 'Ожидает исполнения', tone: 'warn' }
+    : { label: 'Дело закрыто', tone: 'ok' }
+}
+
+export function DismissalProgressBar({
+  progress,
+  compact = false,
+}: {
+  progress: DismissalProgress
+  compact?: boolean
+}) {
+  const pct = Math.max(0, Math.min(100, Math.round(progress.percent)))
+  const checks: { label: string; done: boolean }[] = []
+
+  if (progress.powersTotal > 0) {
+    checks.push({
+      label: `МЧД отозваны: ${progress.powersDone}/${progress.powersTotal}`,
+      done: progress.powersDone >= progress.powersTotal,
+    })
+  }
+  if (progress.sealsTotal > 0) {
+    checks.push({
+      label: `Печати возвращены: ${progress.sealsDone}/${progress.sealsTotal}`,
+      done: progress.sealsDone >= progress.sealsTotal,
+    })
+  }
+  if (progress.equipmentTotal > 0) {
+    checks.push({
+      label: `Техника возвращена: ${progress.equipmentDone}/${progress.equipmentTotal}`,
+      done: progress.equipmentDone >= progress.equipmentTotal,
+    })
+  }
+  if (progress.rpaTotal > 0) {
+    checks.push({
+      label:
+        progress.rpaTotal > 1
+          ? `RPA / API отключены: ${progress.rpaDone}/${progress.rpaTotal}`
+          : 'RPA / API отключены',
+      done: progress.rpaDone >= progress.rpaTotal,
+    })
+  }
+  if (progress.counterpartyTotal > 0) {
+    checks.push({
+      label: `Контрагенты уведомлены (ст. 189 ГК): ${progress.counterpartyDone}/${progress.counterpartyTotal}`,
+      done: progress.counterpartyDone >= progress.counterpartyTotal,
+    })
+  }
+  checks.push({
+    label: `Уведомление сотруднику: ${progress.mailDone ? 'готово' : 'ожидает'}`,
+    done: progress.mailDone,
+  })
+  checks.push({
+    label: `Подтверждение ИБ: ${progress.securityConfirmed ? 'готово' : 'ожидает'}`,
+    done: progress.securityConfirmed,
+  })
+
+  return (
+    <div className={'progress-wrap' + (compact ? ' compact' : '')}>
+      <div className="progress-head">
+        <span className="progress-bar" role="progressbar" aria-valuenow={pct} aria-valuemin={0} aria-valuemax={100}>
+          <span
+            className={'progress-fill' + (pct >= 100 ? ' done' : '')}
+            style={{ width: `${pct}%` }}
+          />
+        </span>
+        <span className="progress-pct">{pct}%</span>
+      </div>
+      {!compact && (
+        <div className="progress-checks">
+          {checks.map((ch) => (
+            <span key={ch.label} className={'progress-chip' + (ch.done ? ' done' : '')}>
+              {ch.done && <FontAwesomeIcon icon={faCheck} aria-hidden="true" />}
+              {ch.label}
+            </span>
+          ))}
+        </div>
+      )}
+    </div>
+  )
+}
+
 type Props = {
   record: Dismissal
   employee: Person
@@ -15,8 +140,11 @@ type Props = {
   company: string
   role: string
   confirm: (form: Form) => void
+  send?: (path: string, body?: object, version?: number) => Promise<boolean>
+  busy?: boolean
   tasks: (items: Data['tasks']) => React.ReactNode
   data: Data
+  defaultExpanded?: boolean
 }
 
 export function DismissalDetails({
@@ -27,31 +155,62 @@ export function DismissalDetails({
   company,
   role,
   confirm,
+  send,
+  busy = false,
   tasks,
   data,
+  defaultExpanded = false,
 }: Props) {
-  const [expanded, setExpanded] = useState(false)
+  const [expanded, setExpanded] = useState(defaultExpanded)
   const hr = role === 'hr'
+  const director = role === 'director'
   const security = role === 'security'
   const waiting = c.correctionStatus === 'pending'
   const corrected = c.correctionStatus === 'approved'
   const rejected = c.correctionStatus === 'rejected'
-  const future = new Date(c.effective) > new Date()
-  const label = c.cancelled
-    ? 'Приказ отменён'
-    : future
-      ? 'Ожидает даты'
-      : corrected
-        ? 'Запись исправлена'
-        : waiting
-          ? 'У ИБ'
-          : rejected
-            ? 'Исправление отклонено'
-            : c.pending
-              ? 'Ожидает исполнения'
-              : 'Дело закрыто'
+  const awaitingDirector = !c.cancelled && c.stage === 'awaiting_director'
+  const future = !awaitingDirector && new Date(c.effective) > new Date()
+  const showProgress =
+    !!c.progress && !c.cancelled && !awaitingDirector && !corrected && c.stage !== 'scheduled'
+  const stageBadge = dismissalStageInfo(c)
   const id = 'cases/' + c.id
   const context = [e.number, e.job, company, 'Приказ ' + c.order].filter(Boolean).join(' · ')
+
+  const approveDirector = () => {
+    if (send) {
+      void send(id + '/director-approve', {})
+    } else {
+      confirm({
+        title: 'Подтвердить увольнение?',
+        help: e.name + ' · ' + e.number + ' · Приказ ' + c.order + '. После подтверждения начнётся отзыв доступов и документов.',
+        path: id + '/director-approve',
+        submit: 'Подтвердить увольнение',
+        fields: [],
+      })
+    }
+  }
+
+  const rejectDirector = () =>
+    confirm({
+      title: 'Отклонить увольнение?',
+      help: e.name + ' · ' + e.number + ' · Приказ ' + c.order + '. Укажите причину отклонения для отдела кадров.',
+      path: id + '/director-reject',
+      submit: 'Отклонить',
+      fields: [['comment', 'Причина отклонения', 'textarea']],
+      danger: true,
+    })
+
+  const cancelOrder = (buttonLabel: string) =>
+    confirm({
+      title: 'Отменить приказ ' + c.order + '?',
+      help: e.name + ' · ' + e.number + ' · ' + company + ' · ' + time(c.effective),
+      path: 'employments/' + c.person + '/cancel',
+      fields: [['reasonCode', 'Причина отмены', 'textarea']],
+      body: { orderNo: c.order },
+      submit: buttonLabel,
+      danger: true,
+    })
+
   const review = (approve: boolean) =>
     confirm({
       title: approve ? 'Одобрить исправление?' : 'Отклонить исправление?',
@@ -71,6 +230,7 @@ export function DismissalDetails({
       body: approve ? { approve, comment: '' } : { approve },
       danger: !approve,
     })
+
   const request = () =>
     confirm({
       title: 'Исправить увольнение',
@@ -84,6 +244,7 @@ export function DismissalDetails({
         ['reasonCode', 'Основание исправления', 'textarea'],
       ],
     })
+
   return (
     <div className={'accordion-card' + (expanded ? ' is-open' : '')}>
       <button
@@ -95,9 +256,14 @@ export function DismissalDetails({
         <div className="accordion-title">
           <strong>{e.name}</strong>
           <small>{context}</small>
+          {c.stage === 'in_progress' && c.progress && !expanded && (
+            <div className="accordion-progress-mini">
+              <DismissalProgressBar progress={c.progress} compact />
+            </div>
+          )}
         </div>
         <div className="accordion-meta">
-          <Badge>{label}</Badge>
+          <Badge tone={stageBadge.tone}>{stageBadge.label}</Badge>
           <span className="accordion-chevron" aria-hidden="true">
             <FontAwesomeIcon icon={faChevronDown} />
           </span>
@@ -123,26 +289,74 @@ export function DismissalDetails({
               <b>{c.reason}</b>
             </div>
           </div>
+
+          {c.directorRejectedAt && (
+            <div className="alert">
+              <b>Отклонено директором</b>
+              {c.directorRejectedBy ? ' · ' + c.directorRejectedBy : ''}
+              {' · ' + time(c.directorRejectedAt)}
+              {c.directorRejectReason ? ' · ' + c.directorRejectReason : ''}
+            </div>
+          )}
+
+          {c.directorApprovedAt && !c.directorRejectedAt && (
+            <div className="status-banner ok">
+              Подтверждено директором · {time(c.directorApprovedAt)}
+              {c.directorApprovedBy ? ' · ' + c.directorApprovedBy : ''}
+            </div>
+          )}
+
+          {showProgress && c.progress && <DismissalProgressBar progress={c.progress} />}
+
           {c.cancelled ? (
-            <p>
-              Отменён · {time(c.cancelled)} · {c.cancelledBy} · {c.cancelReason}
-            </p>
+            !c.directorRejectedAt && (
+              <p>
+                Отменён · {time(c.cancelled)} · {c.cancelledBy} · {c.cancelReason}
+              </p>
+            )
+          ) : awaitingDirector ? (
+            <>
+              {hr && (
+                <div className="status-banner warn">
+                  Заявка отправлена директору. После подтверждения начнётся отзыв доступов и документов.
+                </div>
+              )}
+              {director && (
+                <div className="actions">
+                  <button
+                    type="button"
+                    className="primary"
+                    disabled={busy}
+                    onClick={approveDirector}
+                  >
+                    Подтвердить увольнение
+                  </button>
+                  <button
+                    type="button"
+                    className="danger"
+                    disabled={busy}
+                    onClick={rejectDirector}
+                  >
+                    Отклонить
+                  </button>
+                </div>
+              )}
+              {hr && (
+                <div className="actions">
+                  <button
+                    type="button"
+                    className="danger"
+                    onClick={() => cancelOrder('Отменить заявку')}
+                  >
+                    Отменить заявку
+                  </button>
+                </div>
+              )}
+            </>
           ) : future ? (
             hr && (
               <div className="actions">
-                <button
-                  onClick={() =>
-                    confirm({
-                      title: 'Отменить приказ ' + c.order + '?',
-                      help: e.name + ' · ' + e.number + ' · ' + company + ' · ' + time(c.effective),
-                      path: 'employments/' + c.person + '/cancel',
-                      fields: [['reasonCode', 'Причина отмены', 'textarea']],
-                      body: { orderNo: c.order },
-                      submit: 'Отменить приказ',
-                      danger: true,
-                    })
-                  }
-                >
+                <button type="button" onClick={() => cancelOrder('Отменить приказ')}>
                   Отменить приказ
                 </button>
               </div>

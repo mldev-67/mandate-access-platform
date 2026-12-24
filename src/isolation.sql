@@ -137,3 +137,12 @@ BEGIN
           WITH CHECK (org=current_setting(''sever.org'',true))',tab);
     END LOOP;
 END $$;
+
+-- 48-hour portal notifications (strictly tenant-isolated under RLS).
+GRANT SELECT, INSERT, DELETE ON public.portal_notice TO portal_web;
+ALTER TABLE public.portal_notice ENABLE ROW LEVEL SECURITY;
+DROP POLICY IF EXISTS tenant ON public.portal_notice;
+CREATE POLICY tenant ON public.portal_notice TO portal_web
+  USING (org=current_setting('sever.org',true))
+  WITH CHECK (org=current_setting('sever.org',true));
+GRANT SELECT, INSERT, DELETE ON public.portal_notice_read TO portal_web;

@@ -5,6 +5,7 @@ import { Organization, Team, Transfer, Accounts, Database, UnitField, Grafana, V
 import { Audit } from './Audit'
 import { FnsStatus } from './Fns'
 import { DirectorDashboard, HrDashboard, SecurityDashboard } from './Dashboards'
+import { NotificationsBell } from './NotificationsBell'
 import React, { Fragment, useEffect, useState, useRef, type ReactNode } from 'react'
 import { createRoot } from 'react-dom/client'
 import { BrowserRouter, useNavigate, useLocation, Link } from 'react-router'
@@ -108,7 +109,7 @@ const navigation: Record<string, Tab[]> = {
   dba: ['database', 'mandates'],
   manager: ['team', 'access', 'office', 'mandates'],
   hr: ['dashboard', 'employees', 'seals', 'cases', 'powers', 'mandates'],
-  director: ['sign', 'powers', 'mandates', 'shipment'],
+  director: ['sign', 'cases', 'powers', 'mandates', 'shipment'],
   security: ['control', 'access', 'devices', 'employees', 'powers', 'seals', 'cases', 'events', 'mandates'],
   it: ['tickets', 'equipment', 'mandates'],
   legal: ['mandates'],
@@ -284,7 +285,7 @@ function Portal({ user, onLock }: { user: User; onLock: () => void }) {
   const [stamp, setStamp] = useState<Seal>()
   const [powerModalId, setPowerModalId] = useState<string>()
   const [tabSearch, setTabSearch] = useState('')
-  const [expandedPowers, setExpandedPowers] = useState<Record<string, boolean>>({})
+  const [empSubTab, setEmpSubTab] = useState<'active' | 'dismissing'>('active')
   const [expandedSealTypes, setExpandedSealTypes] = useState<Record<string, boolean>>({})
   const [expandedCases, setExpandedCases] = useState<Record<string, boolean>>({})
   const [taskFilter, setTaskFilter] = useState<'all' | 'pending' | 'ready' | 'confirmed'>('all')
@@ -355,6 +356,7 @@ function Portal({ user, onLock }: { user: User; onLock: () => void }) {
     setCityFilter('')
     setPage(1)
     setTaskFilter('all')
+    setEmpSubTab('active')
   }, [org.id])
   useEffect(() => {
     if (!open) return
@@ -483,6 +485,25 @@ function Portal({ user, onLock }: { user: User; onLock: () => void }) {
       setBusy(false)
     }
   }
+  async function readAlerts(body: { ids?: number[]; all?: boolean }) {
+    if (commands.current.signal.aborted) return false
+    try {
+      const r = await fetch(api + prefix + 'alerts/read', {
+        method: 'POST',
+        signal: AbortSignal.any([commands.current.signal, AbortSignal.timeout(4000)]),
+        headers: {
+          'Content-Type': 'application/json',
+          'X-CSRF-Token': user.csrf,
+        },
+        body: JSON.stringify(body),
+      })
+      if (!r.ok) return false
+      await result.refetch()
+      return true
+    } catch {
+      return false
+    }
+  }
   async function resource(id: string) {
     try {
       setDoc({
@@ -507,10 +528,19 @@ function Portal({ user, onLock }: { user: User; onLock: () => void }) {
           Number(['revoked', 'cancelled'].includes(b.status)),
       )[0]
   const seals = (id: string) => d.seals.filter((s) => s.person === id)
+  const activeDismissals = d.cases.filter(
+    (c) =>
+      !c.cancelled &&
+      (c.stage === 'awaiting_director' ||
+        c.stage === 'scheduled' ||
+        c.stage === 'in_progress' ||
+        (!c.stage && c.pending && c.correctionStatus !== 'approved')),
+  )
   const employees = isLarge
-    ? (pagedQuery.data?.items ?? [])
+    ? (pagedQuery.data?.items ?? []).filter((e) => !(isHr && e.dismissalStage))
     : d.employees.filter(
         (e) =>
+          !(isHr && e.dismissalStage) &&
           (only === 'all' ||
             (only === 'suspended'
               ? e.active && e.status === 'suspended'
@@ -600,13 +630,24 @@ function Portal({ user, onLock }: { user: User; onLock: () => void }) {
     const depts = d.facets?.depts ?? []
     const cities = d.facets?.cities ?? []
     const extraFilterCount = [only !== 'all' ? only : '', deptFilter, cityFilter].filter(Boolean).length
+    const activeBaseCount = d.employees.filter((e) => !e.dismissalStage).length
+    const filteredDismissing = activeDismissals.filter((c) => {
+      const emp = d.employees.find((e) => e.id === c.person)
+      const q = search.trim().toLowerCase()
+      if (!q) return true
+      return [c.id, c.order, c.reason, emp?.name, emp?.number, emp?.job, emp?.dept].some((p) =>
+        (p ?? '').toLowerCase().includes(q),
+      )
+    })
     return (
       <>
         <div className="bar tools">
           <span>
-            {isLarge
-              ? `Показано ${employees.length} из ${totalEmployees} · Штаб-квартира: ${org.hq || org.city}`
-              : `${employees.length} из ${d.employees.length} · ${org.city}`}
+            {isHr && empSubTab === 'dismissing'
+              ? `На увольнении: ${filteredDismissing.length} из ${activeDismissals.length} · ${org.city}`
+              : isLarge
+                ? `Показано ${employees.length} из ${totalEmployees} · Штаб-квартира: ${org.hq || org.city}`
+                : `${employees.length} из ${isHr ? activeBaseCount : d.employees.length} · ${org.city}`}
           </span>
           <div className="actions">
             {isHr && (
@@ -636,6 +677,29 @@ function Portal({ user, onLock }: { user: User; onLock: () => void }) {
             )}
           </div>
         </div>
+        {isHr && (
+          <div className="sub-tabs" role="tablist" aria-label="Раздел сотрудников">
+            <button
+              type="button"
+              role="tab"
+              aria-selected={empSubTab === 'active'}
+              className={'sub-tab' + (empSubTab === 'active' ? ' active' : '')}
+              onClick={() => setEmpSubTab('active')}
+            >
+              В штате
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={empSubTab === 'dismissing'}
+              className={'sub-tab' + (empSubTab === 'dismissing' ? ' active' : '')}
+              onClick={() => setEmpSubTab('dismissing')}
+            >
+              На увольнении
+              <span className="sub-tab-count">{activeDismissals.length}</span>
+            </button>
+          </div>
+        )}
         <div className="search-row">
           <SearchBar
             value={search}
@@ -644,17 +708,35 @@ function Portal({ user, onLock }: { user: User; onLock: () => void }) {
               setPage(1)
             }}
             placeholder={
-              org.dataset === 'meridian'
-                ? 'Поиск по ФИО, табельному номеру, должности…'
-                : 'Поиск по ФИО, табельному номеру, должности или ИНН…'
+              isHr && empSubTab === 'dismissing'
+                ? 'Поиск по ФИО, табельному номеру, № приказа…'
+                : org.dataset === 'meridian'
+                  ? 'Поиск по ФИО, табельному номеру, должности…'
+                  : 'Поиск по ФИО, табельному номеру, должности или ИНН…'
             }
-            ariaLabel="Поиск сотрудников"
+            ariaLabel={isHr && empSubTab === 'dismissing' ? 'Поиск сотрудников на увольнении' : 'Поиск сотрудников'}
           />
-          <button aria-expanded={filter} onClick={() => setFilter(!filter)}>
-            <I icon={faSliders} />
-            Фильтры{extraFilterCount ? ' · ' + extraFilterCount : ''}
-          </button>
+          {!(isHr && empSubTab === 'dismissing') && (
+            <button aria-expanded={filter} onClick={() => setFilter(!filter)}>
+              <I icon={faSliders} />
+              Фильтры{extraFilterCount ? ' · ' + extraFilterCount : ''}
+            </button>
+          )}
         </div>
+        {isHr && empSubTab === 'dismissing' ? (
+          filteredDismissing.length ? (
+            <div className="accordion-list">
+              {filteredDismissing.map((c) => dismissal(c, true))}
+            </div>
+          ) : (
+            <Panel>
+              <Empty>
+                {activeDismissals.length ? 'По запросу приказов не найдено' : 'Нет сотрудников на увольнении'}
+              </Empty>
+            </Panel>
+          )
+        ) : (
+          <>
         {filter && (
           <div className="filters">
             {isLarge && depts.length > 0 && (
@@ -809,21 +891,39 @@ function Portal({ user, onLock }: { user: User; onLock: () => void }) {
             </div>
           </div>
         )}
+          </>
+        )}
       </>
     )
   }
   function powerDetails(p: Power | Mandate, request?: Mandate) {
-    const holder = d.people.find((e) => e.id === p.person) ?? d.employees.find((e) => e.id === p.person)
+    const fullHolder = d.employees.find((e) => e.id === p.person)
+    const holder = fullHolder ?? d.people.find((e) => e.id === p.person)
     const isDocument = 'version' in p
     return (
       <>
-        <Item title={name(p.person)} text={[holder?.job, holder?.dept].filter(Boolean).join(' · ')}>
+        <Item
+          title={name(p.person)}
+          text={[holder?.job, holder?.dept, fullHolder?.number ? 'Таб. № ' + fullHolder.number : null]
+            .filter(Boolean)
+            .join(' · ')}
+        >
           <Badge>{isDocument ? state(p) : (status[p.status] ?? 'На проверке')}</Badge>
         </Item>
         <div className="facts">
           <div>
             <small>Компания</small>
             <b>{org.title}</b>
+          </div>
+          {fullHolder?.number && (
+            <div>
+              <small>Табельный номер</small>
+              <b>{fullHolder.number}</b>
+            </div>
+          )}
+          <div>
+            <small>Срок личной ЭП</small>
+            <b>{fullHolder?.cert ? `${date(fullHolder.cert)} · ${expiry(fullHolder.cert)}` : 'Не указан'}</b>
           </div>
           <div>
             <small>Действует по</small>
@@ -838,6 +938,12 @@ function Portal({ user, onLock }: { user: User; onLock: () => void }) {
             <div>
               <small>Дата заявки</small>
               <b>{date(p.created)}</b>
+            </div>
+          )}
+          {isDocument && p.receipt && (
+            <div>
+              <small>Квитанция ФНС</small>
+              <b>{p.receipt}</b>
             </div>
           )}
         </div>
@@ -1004,54 +1110,51 @@ function Portal({ user, onLock }: { user: User; onLock: () => void }) {
   }
   function power(p: Power) {
     const blocked = d.employees.find((e) => e.id === p.person)?.active === false
-    const expanded = !!expandedPowers[p.id]
+    const path = 'powers/' + p.id + '/'
     return (
-      <div key={p.id} className={'accordion-card' + (expanded ? ' is-open' : '')}>
-        <div className="accordion-head-wrap">
-          <button
-            type="button"
-            className="accordion-head"
-            aria-expanded={expanded}
-            onClick={() => setExpandedPowers((prev) => ({ ...prev, [p.id]: !prev[p.id] }))}
-          >
-            <div className="accordion-title">
-              <strong>{p.id}</strong>
-              <small>{name(p.person)}</small>
-            </div>
-            <div className="accordion-meta">
-              <Badge>{blocked ? 'Заблокировано' : state(p)}</Badge>
-              <span className="accordion-chevron" aria-hidden="true">
-                <I icon={faChevronDown} />
-              </span>
-            </div>
+      <div key={p.id} className="power-row">
+        <button type="button" className="power-row-main" onClick={() => setPowerModalId(p.id)}>
+          <div className="power-row-title">
+            <strong>{p.id}</strong>
+            <span className="power-row-name">{name(p.person)}</span>
+          </div>
+          <small className="power-row-scope">{p.scope}</small>
+        </button>
+        <div className="power-compact-actions">
+          <Badge>{blocked ? 'Заблокировано' : state(p)}</Badge>
+          <button type="button" onClick={() => setPowerModalId(p.id)}>
+            Подробнее
           </button>
-          <div className="power-compact-actions">
-            <button type="button" onClick={() => setPowerModalId(p.id)}>
-              Подробнее
+          {director && p.status === 'draft' && !blocked && (
+            <button
+              type="button"
+              className="primary"
+              disabled={busy || !!signingIssue}
+              onClick={() => void send(path + 'sign', {}, p.version)}
+            >
+              Подписать
             </button>
-          </div>
+          )}
+          {director && p.status === 'active' && (
+            <button
+              type="button"
+              className="danger"
+              onClick={() =>
+                confirm({
+                  title: 'Отозвать ' + p.id + '?',
+                  submit: 'Подтвердить отзыв',
+                  path: path + 'revoke',
+                  fields: [],
+                  version: p.version,
+                  danger: true,
+                  help: 'Подпись по этой доверенности заблокируется сразу. Для завершения отзыва нужно подтверждение ФНС.',
+                })
+              }
+            >
+              Отозвать
+            </button>
+          )}
         </div>
-        {expanded && (
-          <div className="accordion-body">
-            <div className="facts">
-              <div>
-                <small>Полномочия</small>
-                <b>{p.scope}</b>
-              </div>
-              <div>
-                <small>Действует по</small>
-                <b>{date(p.until_date)}</b>
-              </div>
-            </div>
-            <FnsStatus power={p} />
-            {director && p.status === 'draft' && signingIssue && (
-              <p className="alert" role="status">
-                {signingIssue}
-              </p>
-            )}
-            {powerActions(p, blocked)}
-          </div>
-        )}
       </div>
     )
   }
@@ -1233,7 +1336,16 @@ function Portal({ user, onLock }: { user: User; onLock: () => void }) {
             {!seals(e.id).length && <Empty>Нет закреплённых печатей</Empty>}
           </Panel>
         )}
-        {isHr && e.active && !e.fired && e.id !== person && (
+        {isHr && e.dismissalStage && (
+          <div className="status-banner warn">
+            {e.dismissalStage === 'awaiting_director'
+              ? 'Заявка на увольнение отправлена директору и ожидает подтверждения.'
+              : e.dismissalStage === 'scheduled'
+                ? 'Увольнение запланировано по приказу.'
+                : 'Сотрудник находится в процессе увольнения.'}
+          </div>
+        )}
+        {isHr && e.active && !e.fired && !e.dismissalStage && e.id !== person && (
           <div className="actions">
             {e.status === 'suspended' ? (
               <button
@@ -1353,7 +1465,10 @@ function Portal({ user, onLock }: { user: User; onLock: () => void }) {
   }
   const awaiting = (m: Mandate) =>
     (legal && m.stage === 'legal') || (m.person === person && m.stage === 'returned')
-  const mandates = d.mandates.slice().sort((a, b) => Number(awaiting(b)) - Number(awaiting(a)))
+  const mandates = d.mandates
+    .filter((m) => !['active', 'revoked', 'cancelled'].includes(m.status) && m.stage !== 'cancelled')
+    .slice()
+    .sort((a, b) => Number(awaiting(b)) - Number(awaiting(a)))
   function mandate(m: Mandate) {
     const path = 'mandates/' + m.id + '/'
     const body = { revision: m.revision }
@@ -1669,7 +1784,7 @@ function Portal({ user, onLock }: { user: User; onLock: () => void }) {
     )
   }
 
-  function dismissal(c: Dismissal) {
+  function dismissal(c: Dismissal, defaultExpanded = false) {
     const employee = d.employees.find((e) => e.id === c.person)
     return employee ? (
       <DismissalDetails
@@ -1681,8 +1796,11 @@ function Portal({ user, onLock }: { user: User; onLock: () => void }) {
         company={org.title}
         role={role}
         confirm={confirm}
+        send={send}
+        busy={busy}
         tasks={tasks}
         data={d}
+        defaultExpanded={defaultExpanded}
       />
     ) : (
       <Empty key={c.id}>Сотрудник недоступен</Empty>
@@ -1923,9 +2041,29 @@ function Portal({ user, onLock }: { user: User; onLock: () => void }) {
                     ? 'По запросу ничего не найдено'
                     : !['legal', 'director', 'hr', 'security', 'audit'].includes(role)
                       ? 'Вы ещё не запрашивали доверенности'
-                      : 'Новых заявок нет'}
+                      : 'Заявок в работе нет'}
                 </Empty>
+                {!mandates.length && (
+                  <div className="mandates-note">
+                    <span>Подтверждённые доверенности перенесены в раздел «Доверенности».</span>
+                    {nav.includes('powers') && (
+                      <button type="button" onClick={() => go('powers')}>
+                        Перейти в «Доверенности» <I icon={faChevronRight} />
+                      </button>
+                    )}
+                  </div>
+                )}
               </Panel>
+            )}
+            {filtered.length > 0 && (
+              <div className="mandates-note subtle">
+                <span>Подтверждённые доверенности перенесены в раздел «Доверенности».</span>
+                {nav.includes('powers') && (
+                  <button type="button" onClick={() => go('powers')}>
+                    К доверенностям <I icon={faChevronRight} />
+                  </button>
+                )}
+              </div>
             )}
             {role === 'legal' && <CounterpartyNotices org={org.id} csrf={user.csrf} role={role} />}
           </>
@@ -1951,6 +2089,56 @@ function Portal({ user, onLock }: { user: User; onLock: () => void }) {
           const emp = d.employees.find((e) => e.id === c.person)
           return matches(c.id, c.order, c.reason, emp?.name, emp?.number, emp?.job)
         })
+        if (director) {
+          const awaitingDirectorCases = filteredCases.filter(
+            (c) => !c.cancelled && c.stage === 'awaiting_director',
+          )
+          const inProgressCases = filteredCases.filter(
+            (c) =>
+              !c.cancelled &&
+              c.stage !== 'awaiting_director' &&
+              c.stage !== 'completed' &&
+              c.stage !== 'corrected',
+          )
+          const archivedCases = filteredCases.filter(
+            (c) => c.cancelled || c.stage === 'completed' || c.stage === 'corrected',
+          )
+          return (
+            <>
+              <SearchBar
+                value={tabSearch}
+                onChange={setTabSearch}
+                placeholder="Поиск по ФИО, табельному номеру, № приказа…"
+                ariaLabel="Поиск увольнений"
+              />
+              <Panel title={`Ожидают вашего подтверждения · ${awaitingDirectorCases.length}`}>
+                {awaitingDirectorCases.length ? (
+                  <div className="accordion-list">
+                    {awaitingDirectorCases.map((c) => dismissal(c, true))}
+                  </div>
+                ) : (
+                  <Empty>Нет заявок, ожидающих подтверждения</Empty>
+                )}
+              </Panel>
+              <Panel title={`В процессе увольнения · ${inProgressCases.length}`}>
+                {inProgressCases.length ? (
+                  <div className="accordion-list">
+                    {inProgressCases.map((c) => dismissal(c, true))}
+                  </div>
+                ) : (
+                  <Empty>Нет активных увольнений</Empty>
+                )}
+              </Panel>
+              {archivedCases.length > 0 && (
+                <Panel title={`Завершённые и отменённые · ${archivedCases.length}`}>
+                  <div className="accordion-list">
+                    {archivedCases.map((c) => dismissal(c))}
+                  </div>
+                </Panel>
+              )}
+            </>
+          )
+        }
         return (
           <>
             {isHr && <Notify key={org.id} org={org.id} confirm={confirm} />}
@@ -1961,7 +2149,7 @@ function Portal({ user, onLock }: { user: User; onLock: () => void }) {
               ariaLabel="Поиск увольнений"
             />
             {filteredCases.length ? (
-              <div className="accordion-list">{filteredCases.map(dismissal)}</div>
+              <div className="accordion-list">{filteredCases.map((c) => dismissal(c))}</div>
             ) : (
               <Panel>
                 <Empty>{d.cases.length ? 'По запросу приказов не найдено' : 'Нет приказов об увольнении'}</Empty>
@@ -2231,7 +2419,7 @@ function Portal({ user, onLock }: { user: User; onLock: () => void }) {
                 <>
                   {corrections.length > 0 && (
                     <Panel title="Исправления увольнений (решение ИБ)">
-                      <div className="accordion-list">{corrections.map(dismissal)}</div>
+                      <div className="accordion-list">{corrections.map((c) => dismissal(c))}</div>
                     </Panel>
                   )}
                   <Panel title="Задачи при увольнении">
@@ -2683,6 +2871,15 @@ function Portal({ user, onLock }: { user: User; onLock: () => void }) {
           </button>
           {breadcrumb}
           <div className="actions">
+            <NotificationsBell
+              alerts={d.alerts}
+              onRead={readAlerts}
+              onNavigate={(linkTab, linkId) => {
+                if (nav.includes(linkTab as Tab)) {
+                  go(linkTab as Tab, linkId ?? undefined)
+                }
+              }}
+            />
             <button
               aria-label={dark ? 'Светлая тема' : 'Тёмная тема'}
               title={dark ? 'Светлая тема' : 'Тёмная тема'}

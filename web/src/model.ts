@@ -49,6 +49,21 @@ export type Person = {
   powerStatus?: string | null
   powerUntil?: string | null
   sealIds?: string[]
+  dismissalStage?: 'awaiting_director' | 'scheduled' | 'in_progress' | null
+}
+export type PortalAlert = {
+  id: number
+  title: string
+  body: string
+  kind: string
+  linkTab?: string | null
+  linkId?: string | null
+  createdAt: string
+  read: boolean
+}
+export type AlertsState = {
+  unread: number
+  items: PortalAlert[]
 }
 export type MandateTemplate = {
   id: string
@@ -183,6 +198,7 @@ export type Data = {
   tickets: { id: string; person: string; kind: string; subject: string; result: string }[]
   equipment: { id: string; person: string; label: string }[]
   shipment: { stage: number; received: number; stock: number; act: string }
+  alerts?: AlertsState
 }
 export const roles: Record<string, string> = {
   hr: 'Отдел кадров',
@@ -273,6 +289,31 @@ export type Form = {
   employee?: Person
 }
 
+export type DismissalStage =
+  | 'cancelled'
+  | 'corrected'
+  | 'awaiting_director'
+  | 'scheduled'
+  | 'in_progress'
+  | 'completed'
+
+export type DismissalProgress = {
+  powersTotal: number
+  powersDone: number
+  sealsTotal: number
+  sealsDone: number
+  equipmentTotal: number
+  equipmentDone: number
+  rpaTotal: number
+  rpaDone: number
+  counterpartyTotal: number
+  counterpartyDone: number
+  mailDone: boolean
+  mailState?: string | null
+  securityConfirmed: boolean
+  percent: number
+}
+
 export type Dismissal = {
   id: string
   person: string
@@ -298,4 +339,11 @@ export type Dismissal = {
   rpaDone?: boolean | null
   securityConfirmedAt?: string | null
   securityConfirmedBy?: string | null
+  directorApprovedAt?: string | null
+  directorApprovedBy?: string | null
+  directorRejectedAt?: string | null
+  directorRejectedBy?: string | null
+  directorRejectReason?: string | null
+  stage?: DismissalStage
+  progress?: DismissalProgress
 }

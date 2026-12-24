@@ -80,9 +80,39 @@ async fn employee(db: &mut PgConnection, u: &User, id: &str) -> Result<()> {
         Error(409, "Сотрудник не работает в этой компании"),
     )
 }
+#[allow(clippy::too_many_arguments)]
+pub(crate) async fn emit_notice(
+    db: &mut PgConnection,
+    org: &str,
+    recipient_person: Option<&str>,
+    recipient_role: Option<&str>,
+    title: &str,
+    body: &str,
+    kind: &str,
+    link_tab: Option<&str>,
+    link_id: Option<&str>,
+) -> Result<()> {
+    q(
+        "INSERT INTO portal_notice(org,recipient_person,recipient_role,title,body,kind,link_tab,link_id)
+         VALUES($1,$2,$3,$4,$5,$6,$7,$8)",
+    )
+    .bind(org)
+    .bind(recipient_person)
+    .bind(recipient_role)
+    .bind(title)
+    .bind(body)
+    .bind(kind)
+    .bind(link_tab)
+    .bind(link_id)
+    .execute(db)
+    .await?;
+    Ok(())
+}
+
 // Never include untrusted route segments or the submitted body in denial logs.
 fn command_name(parts: &[&str]) -> &'static str {
     match parts {
+        ["alerts", "read"] => "Чтение уведомлений",
         ["workspace", ..] => "Общение и файлы",
         ["notifications", _, "handed"] => "Вручение уведомления",
         ["accounts", _, "logout"] => "Завершение сеансов",
@@ -94,6 +124,8 @@ fn command_name(parts: &[&str]) -> &'static str {
         ["employees", _, "certificate"] => "Учёт сертификата",
         ["cases", _, "correct"] => "Исправление увольнения",
         ["cases", _, "review"] => "Проверка исправления увольнения",
+        ["cases", _, "director-approve"] => "Подтверждение увольнения директором",
+        ["cases", _, "director-reject"] => "Отклонение увольнения директором",
         ["cases", _, "confirm-security"] => "Подтверждение задач ИБ",
         ["employees", _, "suspend"] => "Приостановка сотрудника",
         ["employees", _, "resume"] => "Возврат сотрудника в штат",
@@ -216,6 +248,45 @@ async fn apply(
         return Err(denied());
     }
     match path {
+        ["alerts", "read"] => {
+            q("DELETE FROM portal_notice WHERE org=$1 AND created_at < now() - interval '48 hours'")
+                .bind(org)
+                .execute(&mut *db)
+                .await?;
+            if v["all"].as_bool() == Some(true) {
+                q("INSERT INTO portal_notice_read(login, notice_id)
+                     SELECT $1, n.id FROM portal_notice n
+                      WHERE n.org=$2
+                        AND n.created_at >= now() - interval '48 hours'
+                        AND (n.recipient_person=$3 OR n.recipient_role=$4)
+                     ON CONFLICT (login, notice_id) DO NOTHING")
+                .bind(actor)
+                .bind(org)
+                .bind(&u.person)
+                .bind(&u.role)
+                .execute(&mut *db)
+                .await?;
+            } else if let Some(arr) = v["ids"].as_array() {
+                let ids: Vec<i64> = arr.iter().filter_map(V::as_i64).collect();
+                if !ids.is_empty() {
+                    q("INSERT INTO portal_notice_read(login, notice_id)
+                         SELECT $1, n.id FROM portal_notice n
+                          WHERE n.org=$2
+                            AND n.id = ANY($5)
+                            AND n.created_at >= now() - interval '48 hours'
+                            AND (n.recipient_person=$3 OR n.recipient_role=$4)
+                         ON CONFLICT (login, notice_id) DO NOTHING")
+                    .bind(actor)
+                    .bind(org)
+                    .bind(&u.person)
+                    .bind(&u.role)
+                    .bind(&ids)
+                    .execute(&mut *db)
+                    .await?;
+                }
+            }
+            done("Уведомления отмечены прочитанными", &u.person)
+        }
         ["workspace", rest @ ..] => workspace::apply(db, u, rest, v).await,
         ["notifications", id, "handed"] => crate::notify::handed(db, u, id, v).await,
         ["accounts", _, "logout"] | ["units", ..] | ["employees", _, "transfer"] => {
@@ -399,15 +470,169 @@ async fn apply(
             )
         }
         ["cases", id, action @ ("correct" | "review")] => correct_case(db, u, id, action, v).await,
+        ["cases", id, "director-approve"] => {
+            u.allow(&["director"])?;
+            let c_row = q("SELECT person FROM dismissal WHERE org=$1 AND id=$2")
+                .bind(org)
+                .bind(id)
+                .fetch_optional(&mut *db)
+                .await?
+                .ok_or_else(missing)?;
+            let emp_id: String = c_row.get("person");
+            // Lock employee before dismissal to match worker::step and employments/cancel order.
+            let e_row =
+                q("SELECT login, name, active FROM employee WHERE org=$1 AND id=$2 FOR UPDATE")
+                    .bind(org)
+                    .bind(&emp_id)
+                    .fetch_one(&mut *db)
+                    .await?;
+            let row = q("SELECT person, order_no, effective FROM dismissal
+                  WHERE org=$1 AND id=$2 AND cancelled IS NULL AND corrected IS NULL
+                    AND director_approved_at IS NULL
+                  FOR UPDATE")
+            .bind(org)
+            .bind(id)
+            .fetch_optional(&mut *db)
+            .await?
+            .ok_or(Error(409, "Заявка уже подтверждена или отменена"))?;
+            let person: String = row.get("person");
+            require(person != u.person, denied())?;
+            require(
+                e_row.get::<bool, _>("active"),
+                Error(409, "Сотрудник уже не активен"),
+            )?;
+            let order_no: String = row.get("order_no");
+            let effective: chrono::DateTime<Utc> = row.get("effective");
+            let emp_login: Option<String> = e_row.get("login");
+            let emp_name: String = e_row.get("name");
+            q("UPDATE dismissal
+                    SET director_approved_at=now(), director_approved_by=$3
+                  WHERE org=$1 AND id=$2")
+            .bind(org)
+            .bind(id)
+            .bind(actor)
+            .execute(&mut *db)
+            .await?;
+            let immediate = effective <= Utc::now();
+            q("UPDATE employee
+                    SET fired=$1, order_no=$2, active=$3,
+                        status=CASE WHEN $3 THEN status ELSE 'fired' END,
+                        leave_reason=NULL, leave_until=NULL, version=version+1
+                  WHERE org=$4 AND id=$5")
+            .bind(effective)
+            .bind(&order_no)
+            .bind(!immediate)
+            .bind(org)
+            .bind(&person)
+            .execute(&mut *db)
+            .await?;
+            if immediate {
+                worker::offboard(&mut *db, org, &person, emp_login.as_deref()).await?;
+            }
+            let body = format!("{emp_name} · Приказ {order_no}");
+            emit_notice(
+                &mut *db,
+                org,
+                None,
+                Some("hr"),
+                "Директор подтвердил увольнение",
+                &body,
+                "dismissal",
+                Some("cases"),
+                Some(id),
+            )
+            .await?;
+            emit_notice(
+                &mut *db,
+                org,
+                None,
+                Some("security"),
+                "Директор подтвердил увольнение",
+                &body,
+                "dismissal",
+                Some("cases"),
+                Some(id),
+            )
+            .await?;
+            let holder_body = format!("Приказ {order_no} подтверждён директором");
+            emit_notice(
+                db,
+                org,
+                Some(&person),
+                None,
+                "Начат процесс увольнения",
+                &holder_body,
+                "dismissal",
+                Some("cases"),
+                Some(id),
+            )
+            .await?;
+            Ok((
+                "Увольнение подтверждено. Процесс запущен",
+                id.to_string(),
+                json!({"caseId": id, "immediate": immediate}),
+            ))
+        }
+        ["cases", id, "director-reject"] => {
+            u.allow(&["director"])?;
+            let reason = field(v, "comment")?;
+            let row = q("SELECT person, order_no FROM dismissal
+                  WHERE org=$1 AND id=$2 AND cancelled IS NULL AND corrected IS NULL
+                    AND director_approved_at IS NULL
+                  FOR UPDATE")
+            .bind(org)
+            .bind(id)
+            .fetch_optional(&mut *db)
+            .await?
+            .ok_or(Error(409, "Заявка уже подтверждена или отменена"))?;
+            let person: String = row.get("person");
+            let order_no: String = row.get("order_no");
+            q("UPDATE dismissal
+                    SET cancelled=now(), cancelled_by=$3, cancel_reason=$4,
+                        director_rejected_at=now(), director_rejected_by=$3,
+                        director_reject_reason=$4
+                  WHERE org=$1 AND id=$2")
+            .bind(org)
+            .bind(id)
+            .bind(actor)
+            .bind(reason)
+            .execute(&mut *db)
+            .await?;
+            let emp_name: String = scalar("SELECT name FROM employee WHERE org=$1 AND id=$2")
+                .bind(org)
+                .bind(&person)
+                .fetch_one(&mut *db)
+                .await?;
+            let body = format!("{emp_name} · Приказ {order_no}: {reason}");
+            emit_notice(
+                db,
+                org,
+                None,
+                Some("hr"),
+                "Директор отклонил увольнение",
+                &body,
+                "dismissal",
+                Some("cases"),
+                Some(id),
+            )
+            .await?;
+            done("Заявка на увольнение отклонена", id)
+        }
         ["cases", id, "confirm-security"] => {
             u.allow(&["security"])?;
-            let person: String = scalar(
-                "SELECT person FROM dismissal WHERE org=$1 AND id=$2 AND cancelled IS NULL AND corrected IS NULL FOR UPDATE",
-            )
+            let row = q("SELECT person, director_approved_at FROM dismissal
+                  WHERE org=$1 AND id=$2 AND cancelled IS NULL AND corrected IS NULL
+                  FOR UPDATE")
             .bind(org)
             .bind(id)
             .fetch_one(&mut *db)
             .await?;
+            let approved: Option<chrono::DateTime<Utc>> = row.get("director_approved_at");
+            require(
+                approved.is_some(),
+                Error(409, "Увольнение ещё не подтверждено директором"),
+            )?;
+            let person: String = row.get("person");
             let pending: bool = scalar(
                 "SELECT EXISTS(SELECT FROM task WHERE case_id=$1 AND closed IS NULL)
                      OR EXISTS(SELECT FROM power WHERE org=$2 AND person=$3 AND status IN ('registering','revoking'))
@@ -432,7 +657,37 @@ async fn apply(
             .bind(org)
             .bind(id)
             .bind(actor)
-            .execute(db)
+            .execute(&mut *db)
+            .await?;
+            let emp_name: String = scalar("SELECT name FROM employee WHERE org=$1 AND id=$2")
+                .bind(org)
+                .bind(&person)
+                .fetch_one(&mut *db)
+                .await?;
+            let body = format!("{emp_name} · Все задачи ИБ закрыты");
+            emit_notice(
+                &mut *db,
+                org,
+                None,
+                Some("hr"),
+                "ИБ подтвердила закрытие задач",
+                &body,
+                "dismissal",
+                Some("cases"),
+                Some(id),
+            )
+            .await?;
+            emit_notice(
+                db,
+                org,
+                None,
+                Some("director"),
+                "ИБ подтвердила закрытие задач",
+                &body,
+                "dismissal",
+                Some("cases"),
+                Some(id),
+            )
             .await?;
             done("Выполнение задач ИБ подтверждено", id)
         }
@@ -454,6 +709,25 @@ async fn apply(
                 .bind(id)
                 .fetch_one(&mut *db)
                 .await?;
+            // Allow HR to cancel an unconfirmed dismissal request cleanly even if effective <= now().
+            let unconfirmed: Option<String> = scalar(
+                "UPDATE dismissal
+                    SET cancelled=clock_timestamp(), cancelled_by=$4, cancel_reason=$5
+                  WHERE org=$1 AND person=$2 AND order_no=$3
+                    AND cancelled IS NULL AND corrected IS NULL
+                    AND director_approved_at IS NULL
+                  RETURNING id",
+            )
+            .bind(org)
+            .bind(id)
+            .bind(order)
+            .bind(actor)
+            .bind(reason)
+            .fetch_optional(&mut *db)
+            .await?;
+            if let Some(case) = unconfirmed {
+                return done("Заявка на увольнение отменена", &case);
+            }
             q(
                 "UPDATE employee SET fired=NULL, order_no=NULL, version=version+1
                WHERE org=$1 AND id=$2 AND order_no=$3 AND active AND fired>clock_timestamp()
@@ -490,16 +764,40 @@ async fn apply(
                 }
                 _ => Utc::now(),
             };
-            let row=q("select login,number,order_no,version,active from employee where org=$1 and id=$2 for update").bind(org).bind(id).fetch_one(&mut *db).await?;
+            let row = q(
+                "select login,name,number,order_no,version,active from employee where org=$1 and id=$2 for update",
+            )
+            .bind(org)
+            .bind(id)
+            .fetch_one(&mut *db)
+            .await?;
             confirm_number(v, row.get("number"))?;
-            if let Some(old) = row.get::<Option<String>, _>("order_no") {
-                require(old == order, Error(409, "Приказ уже оформлен"))?;
-                let case: String =
-                    scalar("select id from dismissal where person=$1 and cancelled is null and corrected is null")
-                        .bind(id)
-                        .fetch_one(db)
-                        .await?;
-                return Ok(("Приказ уже оформлен", case.clone(), json!({"caseId":case})));
+            if let Some((existing_id, existing_order, approved_at)) =
+                sqlx::query_as::<_, (String, String, Option<chrono::DateTime<Utc>>)>(
+                    "SELECT id, order_no, director_approved_at FROM dismissal
+                      WHERE org=$1 AND person=$2 AND cancelled IS NULL AND corrected IS NULL",
+                )
+                .bind(org)
+                .bind(id)
+                .fetch_optional(&mut *db)
+                .await?
+            {
+                require(
+                    existing_order == order,
+                    Error(409, "У сотрудника уже оформлена заявка на увольнение"),
+                )?;
+                let stage = if approved_at.is_none() {
+                    "awaiting_director"
+                } else if when > Utc::now() {
+                    "scheduled"
+                } else {
+                    "in_progress"
+                };
+                return Ok((
+                    "Заявка на увольнение уже оформлена",
+                    existing_id.clone(),
+                    json!({"caseId": existing_id, "stage": stage}),
+                ));
             }
             require(row.get::<bool, _>("active"), invalid())?;
             require(
@@ -507,14 +805,6 @@ async fn apply(
                     || version.trim_matches('"') == row.get::<i32, _>("version").to_string(),
                 Error(412, "Карточка изменилась. Обновите данные"),
             )?;
-            let immediate = when <= Utc::now();
-            q("update employee set fired=$1,order_no=$2,active=$3,status=CASE WHEN $3 THEN status ELSE 'fired' END,leave_reason=NULL,leave_until=NULL,version=version+1 where id=$4")
-                .bind(when)
-                .bind(order)
-                .bind(!immediate)
-                .bind(id)
-                .execute(&mut *db)
-                .await?;
             let case: String = scalar(
                 "insert into dismissal(org,person,actor,reason,order_no,effective) values($1,$2,$3,$4,$5,$6) returning id",
             )
@@ -526,23 +816,24 @@ async fn apply(
             .bind(when)
             .fetch_one(&mut *db)
             .await?;
-            if immediate {
-                let emp_login: Option<String> = row.get("login");
-                worker::offboard(db, org, id, emp_login.as_deref()).await?;
-            }
-            let tasks =
-                scalar::<_, String>("select id from task where person=$1 and closed is null")
-                    .bind(id)
-                    .fetch_all(db)
-                    .await?;
+            let emp_name: String = row.get("name");
+            let body = format!("{emp_name} · Приказ {order}");
+            emit_notice(
+                db,
+                org,
+                None,
+                Some("director"),
+                "Увольнение ждёт подтверждения",
+                &body,
+                "dismissal",
+                Some("cases"),
+                Some(&case),
+            )
+            .await?;
             Ok((
-                if immediate {
-                    "Доступ заблокирован"
-                } else {
-                    "Приказ запланирован"
-                },
+                "Заявка на увольнение направлена директору",
                 case.clone(),
-                json!({"caseId":case,"accessBlockedAt":when,"pendingTaskIds":tasks}),
+                json!({"caseId": case, "stage": "awaiting_director"}),
             ))
         }
         ["fns"] => {
@@ -643,7 +934,7 @@ async fn apply(
                 .bind(&u.person)
                 .bind(exclusions)
                 .bind(matches!(u.role.as_str(), "director" | "hr"))
-                .fetch_one(db)
+                .fetch_one(&mut *db)
                 .await?
             } else {
                 scalar(
@@ -656,9 +947,27 @@ async fn apply(
                 .bind(reason)
                 .bind(end)
                 .bind(exclusions)
-                .fetch_one(db)
+                .fetch_one(&mut *db)
                 .await?
             };
+            let holder_name: String = scalar("SELECT name FROM employee WHERE org=$1 AND id=$2")
+                .bind(org)
+                .bind(&target_person)
+                .fetch_one(&mut *db)
+                .await?;
+            let body = format!("{holder_name} · {scope}");
+            emit_notice(
+                db,
+                org,
+                None,
+                Some("legal"),
+                "Новая заявка на МЧД",
+                &body,
+                "mandate",
+                Some("mandates"),
+                Some(&id),
+            )
+            .await?;
             done("Заявка направлена юристу компании", &id)
         }
         ["mandates", _, "forward" | "generate"] => Err(denied()),
@@ -699,8 +1008,20 @@ async fn apply(
                     .bind(&u.home_org)
                     .bind(&u.legal_dept)
                     .bind(comment)
-                    .execute(db)
+                    .execute(&mut *db)
                     .await?;
+                emit_notice(
+                    db,
+                    org,
+                    Some(person),
+                    None,
+                    "Заявка на МЧД возвращена",
+                    comment,
+                    "mandate",
+                    Some("mandates"),
+                    Some(req),
+                )
+                .await?;
                 return done("Заявка возвращена сотруднику", req);
             }
             let end: NaiveDate = r.get("until_date");
@@ -762,8 +1083,34 @@ async fn apply(
                 .bind(actor)
                 .bind(&u.home_org)
                 .bind(&u.legal_dept)
-                .execute(db)
+                .execute(&mut *db)
                 .await?;
+            let dir_body = format!("{name} · {scope}");
+            emit_notice(
+                &mut *db,
+                org,
+                None,
+                Some("director"),
+                "МЧД готова к подписи",
+                &dir_body,
+                "mandate",
+                Some("powers"),
+                Some(&id),
+            )
+            .await?;
+            let holder_body = format!("{scope} · {id}");
+            emit_notice(
+                db,
+                org,
+                Some(person),
+                None,
+                "Юрист согласовал заявку",
+                &holder_body,
+                "mandate",
+                Some("mandates"),
+                Some(req),
+            )
+            .await?;
             done("Передано директору на подпись", &id)
         }
         ["powers", id, action @ ("sign" | "reject" | "revoke")] => {
@@ -815,7 +1162,19 @@ async fn apply(
                 )
                 .bind(req)
                 .bind(comment)
-                .execute(db)
+                .execute(&mut *db)
+                .await?;
+                emit_notice(
+                    db,
+                    org,
+                    Some(holder),
+                    None,
+                    "Доверенность возвращена на доработку",
+                    comment,
+                    "power",
+                    Some("powers"),
+                    Some(id),
+                )
                 .await?;
                 return done("Заявка возвращена сотруднику", id);
             }
@@ -832,8 +1191,26 @@ async fn apply(
                     .bind(org)
                     .bind(action)
                     .bind(id)
-                    .fetch_one(db)
+                    .fetch_one(&mut *db)
                     .await?;
+            let scope_str: &str = row.get("scope");
+            let notice_body = format!("{id} · {scope_str}");
+            emit_notice(
+                db,
+                org,
+                Some(holder),
+                None,
+                if revoke {
+                    "Доверенность отозвана"
+                } else {
+                    "МЧД подписана"
+                },
+                &notice_body,
+                "power",
+                Some("powers"),
+                Some(id),
+            )
+            .await?;
             Ok((
                 if revoke {
                     "Подпись заблокирована. Отзыв в очереди"
@@ -885,7 +1262,24 @@ async fn apply(
             .bind(reason)
             .bind(end)
             .bind(stage)
-            .fetch_one(db)
+            .fetch_one(&mut *db)
+            .await?;
+            let res_label = if resource == "contract" {
+                "Договор поставки"
+            } else {
+                "Журнал склада"
+            };
+            emit_notice(
+                db,
+                org,
+                None,
+                Some(stage),
+                "Новая заявка на доступ",
+                res_label,
+                "access",
+                Some("requests"),
+                Some(&id),
+            )
             .await?;
             done(message, &id)
         }
@@ -935,7 +1329,41 @@ async fn apply(
             } else {
                 "granted"
             };
-            q("update request set status=$2,comment=$3,manager=case when status='manager' then $4 else manager end,director=case when status='director' then $4 else director end,security=case when status='security' then $4 else security end where id=$1").bind(id).bind(next).bind(comment).bind(actor).execute(db).await?;
+            q("update request set status=$2,comment=$3,manager=case when status='manager' then $4 else manager end,director=case when status='director' then $4 else director end,security=case when status='security' then $4 else security end where id=$1").bind(id).bind(next).bind(comment).bind(actor).execute(&mut *db).await?;
+            let req_res: &str = r.get("resource");
+            let holder_title = if !approved {
+                "Заявка на доступ отклонена"
+            } else if next == "security" {
+                "Руководитель согласовал доступ"
+            } else {
+                "Доступ выдан"
+            };
+            emit_notice(
+                &mut *db,
+                org,
+                Some(holder),
+                None,
+                holder_title,
+                comment.unwrap_or(req_res),
+                "access",
+                Some("requests"),
+                Some(id),
+            )
+            .await?;
+            if next == "security" {
+                emit_notice(
+                    db,
+                    org,
+                    None,
+                    Some("security"),
+                    "Заявка на доступ ждёт ИБ",
+                    req_res,
+                    "access",
+                    Some("requests"),
+                    Some(id),
+                )
+                .await?;
+            }
             done(
                 if !approved {
                     "Заявка отклонена"
@@ -1010,7 +1438,40 @@ async fn apply(
             .fetch_one(&mut *db)
             .await?;
             if next.is_none() {
-                q("update task set closed=now() where object=$1 and kind='receive' and closed is null").bind(id).execute(db).await?;
+                q("update task set closed=now() where object=$1 and kind='receive' and closed is null").bind(id).execute(&mut *db).await?;
+            }
+            let seal_title = match *action {
+                "assign" => "Выдана печать",
+                "receive" => "Возврат печати принят",
+                _ => "Утрата печати",
+            };
+            let seal_body = format!("Печать {id}");
+            emit_notice(
+                &mut *db,
+                org,
+                Some(person),
+                None,
+                seal_title,
+                &seal_body,
+                "seal",
+                Some("seals"),
+                Some(id),
+            )
+            .await?;
+            if *action == "lost" {
+                let sec_body = format!("Печать {id} отмечена утраченной");
+                emit_notice(
+                    db,
+                    org,
+                    None,
+                    Some("security"),
+                    "Утрата печати",
+                    &sec_body,
+                    "seal",
+                    Some("seals"),
+                    Some(id),
+                )
+                .await?;
             }
             Ok((kind, id.to_string(), json!({"act":act})))
         }

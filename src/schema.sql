@@ -392,3 +392,33 @@ UPDATE request SET status='security' WHERE status='director';
 -- Security confirmation of completed dismissal tasks.
 ALTER TABLE dismissal ADD COLUMN IF NOT EXISTS security_confirmed_at timestamptz;
 ALTER TABLE dismissal ADD COLUMN IF NOT EXISTS security_confirmed_by text;
+
+-- 48-hour forum-style portal notifications.
+CREATE TABLE IF NOT EXISTS portal_notice(
+    id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    org text NOT NULL REFERENCES org(id),
+    recipient_person text REFERENCES employee(id),
+    recipient_role text,
+    title text NOT NULL,
+    body text NOT NULL,
+    kind text NOT NULL DEFAULT 'info',
+    link_tab text,
+    link_id text,
+    created_at timestamptz NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS portal_notice_org_created ON portal_notice(org, created_at DESC);
+CREATE TABLE IF NOT EXISTS portal_notice_read(
+    login text NOT NULL REFERENCES account(login),
+    notice_id bigint NOT NULL REFERENCES portal_notice(id) ON DELETE CASCADE,
+    read_at timestamptz NOT NULL DEFAULT now(),
+    PRIMARY KEY (login, notice_id)
+);
+
+-- Two-stage dismissal with Director confirmation.
+ALTER TABLE dismissal ADD COLUMN IF NOT EXISTS director_approved_at timestamptz;
+ALTER TABLE dismissal ADD COLUMN IF NOT EXISTS director_approved_by text;
+ALTER TABLE dismissal ADD COLUMN IF NOT EXISTS director_rejected_at timestamptz;
+ALTER TABLE dismissal ADD COLUMN IF NOT EXISTS director_rejected_by text;
+ALTER TABLE dismissal ADD COLUMN IF NOT EXISTS director_reject_reason text;
+UPDATE dismissal SET director_approved_at = created, director_approved_by = 'legacy'
+ WHERE director_approved_at IS NULL AND cancelled IS NULL;
