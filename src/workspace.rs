@@ -8,6 +8,16 @@ const QUOTA: i64 = 8 * 1024 * 1024;
 // This is polled alongside the dashboard. Never send message bodies or
 // attachment bytes until the user actually opens the private object.
 pub async fn view(db: &mut PgConnection, u: &User) -> Result<V> {
+    if u.all_orgs || (u.security_holding && u.org != u.home_org) {
+        return Ok(json!({
+            "dept": "",
+            "mail": [],
+            "files": [],
+            "used": 0,
+            "meetings": [],
+            "chat": []
+        }));
+    }
     let result=scalar::<_,V>(r#"
  WITH me AS (
    SELECT id,org,dept FROM employed WHERE org=$1 AND id=$2

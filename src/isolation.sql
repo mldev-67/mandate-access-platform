@@ -29,7 +29,7 @@ BEGIN
         EXECUTE format('ALTER TABLE public.%I ENABLE ROW LEVEL SECURITY',tab);
         EXECUTE format('DROP POLICY IF EXISTS tenant ON public.%I',tab);
         EXECUTE format('CREATE POLICY tenant ON public.%I TO portal_web
-          USING (org=current_setting(''sever.org'',true))
+          USING (org=current_setting(''sever.org'',true) OR current_setting(''sever.scope'',true)=''all'')
           WITH CHECK (org=current_setting(''sever.org'',true))',tab);
     END LOOP;
 END $$;
@@ -41,7 +41,7 @@ GRANT SELECT, INSERT, UPDATE ON public.vpn_invite TO portal_web;
 ALTER TABLE public.vpn_invite ENABLE ROW LEVEL SECURITY;
 DROP POLICY IF EXISTS tenant ON public.vpn_invite;
 CREATE POLICY tenant ON public.vpn_invite TO portal_web
-  USING (org=current_setting('sever.org',true))
+  USING (org=current_setting('sever.org',true) OR current_setting('sever.scope',true)='all')
   WITH CHECK (org=current_setting('sever.org',true));
 
 -- Narrow SECURITY DEFINER enrollment function: atomically consumes a single-use
@@ -133,7 +133,7 @@ BEGIN
         EXECUTE format('ALTER TABLE public.%I ENABLE ROW LEVEL SECURITY',tab);
         EXECUTE format('DROP POLICY IF EXISTS tenant ON public.%I',tab);
         EXECUTE format('CREATE POLICY tenant ON public.%I TO portal_web
-          USING (org=current_setting(''sever.org'',true))
+          USING (org=current_setting(''sever.org'',true) OR current_setting(''sever.scope'',true)=''all'')
           WITH CHECK (org=current_setting(''sever.org'',true))',tab);
     END LOOP;
 END $$;
@@ -143,7 +143,7 @@ GRANT SELECT, INSERT, DELETE ON public.portal_notice TO portal_web;
 ALTER TABLE public.portal_notice ENABLE ROW LEVEL SECURITY;
 DROP POLICY IF EXISTS tenant ON public.portal_notice;
 CREATE POLICY tenant ON public.portal_notice TO portal_web
-  USING (org=current_setting('sever.org',true))
+  USING (org=current_setting('sever.org',true) OR current_setting('sever.scope',true)='all')
   WITH CHECK (org=current_setting('sever.org',true));
 GRANT SELECT, INSERT, DELETE ON public.portal_notice_read TO portal_web;
 
@@ -159,7 +159,7 @@ BEGIN
         EXECUTE format('ALTER TABLE public.%I ENABLE ROW LEVEL SECURITY',tab);
         EXECUTE format('DROP POLICY IF EXISTS tenant ON public.%I',tab);
         EXECUTE format('CREATE POLICY tenant ON public.%I TO portal_web
-          USING (org=current_setting(''sever.org'',true))
+          USING (org=current_setting(''sever.org'',true) OR current_setting(''sever.scope'',true)=''all'')
           WITH CHECK (org=current_setting(''sever.org'',true))',tab);
     END LOOP;
 END $$;

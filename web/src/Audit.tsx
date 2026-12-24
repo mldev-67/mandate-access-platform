@@ -8,6 +8,9 @@ import './audit.css'
 type EventRow = {
   id: number
   org?: string
+  orgId?: string
+  orgCode?: string | null
+  orgTitle?: string | null
   created: string
   action: string
   actor: string
@@ -71,7 +74,7 @@ export function Audit({ org }: { org: string }) {
       if (!result.ok) throw Error(String(result.status))
       const page: EventRow[] = await result.json()
       if (request.signal.aborted) return
-      if (page.some((e) => e.org != null && e.org !== org)) throw Error('403')
+      if (org !== 'all' && page.some((e) => e.org != null && e.org !== org)) throw Error('403')
       setRows((prev) => (before == null ? page : [...prev, ...page]))
       setMore(page.length === limit)
     } catch (e) {
@@ -245,7 +248,7 @@ export function Audit({ org }: { org: string }) {
           <table className="audit" aria-label="Журнал событий">
             <thead>
               <tr>
-                {['№', 'Дата и время', 'Действие', 'Автор', 'Объект'].map((t) => (
+                {['№', ...(org === 'all' ? ['Компания'] : []), 'Дата и время', 'Действие', 'Автор', 'Объект'].map((t) => (
                   <th scope="col" key={t}>
                     {t}
                   </th>
@@ -256,6 +259,11 @@ export function Audit({ org }: { org: string }) {
               {visibleRows.map((event) => (
                 <tr key={event.id}>
                   <td>{event.id}</td>
+                  {org === 'all' && (
+                    <td data-field="Компания">
+                      <span className="badge">{event.orgCode || event.orgTitle || '—'}</span>
+                    </td>
+                  )}
                   <td>
                     <time dateTime={event.created}>{stamp.format(new Date(event.created))}</time>
                   </td>

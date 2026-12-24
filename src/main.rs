@@ -115,11 +115,21 @@ async fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
     Ok(())
 }
 async fn tenant(db: &mut PgConnection, org: &str) -> Result<()> {
-    q("SELECT set_config('sever.org',$1,true)")
+    q("SELECT set_config('sever.org',$1,true), set_config('sever.scope','',true)")
         .bind(org)
         .execute(db)
         .await?;
     Ok(())
+}
+async fn tenant_or_all(db: &mut PgConnection, u: &User) -> Result<()> {
+    if u.all_orgs && u.role == "security" {
+        q("SELECT set_config('sever.org','',true), set_config('sever.scope','all',true)")
+            .execute(db)
+            .await?;
+        Ok(())
+    } else {
+        tenant(db, &u.org).await
+    }
 }
 async fn migrate(db: PgPool) -> std::result::Result<(), Box<dyn std::error::Error>> {
     let mut tx = db.begin().await?;
@@ -242,6 +252,8 @@ struct User {
     home_org: String,
     legal_dept: Option<String>,
     via_legal_link: bool,
+    security_holding: bool,
+    all_orgs: bool,
 }
 impl User {
     fn allow(&self, list: &[&str]) -> Result<()> {
@@ -254,8 +266,57 @@ impl User {
 }
 async fn user(db: &mut PgConnection, h: &HeaderMap, org: &str, write: bool) -> Result<User> {
     let (login, _) = auth::session(db, h, write).await?;
+    // Unified holding-wide Security (IB) department: "all" scope is strictly read-only
+    // (commands.rs explicitly handles the safe cross-org alerts/read action).
+    if org == "all" {
+        let (person, home_org) = sqlx::query_as::<_, (String, String)>(
+            "SELECT id, org FROM employed WHERE login=$1 AND role='security' ORDER BY org LIMIT 1",
+        )
+        .bind(&login)
+        .fetch_optional(&mut *db)
+        .await?
+        .ok_or_else(missing)?;
+        return Ok(User {
+            login,
+            person,
+            role: "security".into(),
+            org: "all".into(),
+            home_org,
+            legal_dept: None,
+            via_legal_link: false,
+            security_holding: true,
+            all_orgs: true,
+        });
+    }
     if let Some((person, role)) = sqlx::query_as::<_, (String, String)>(
         "select id,role from employed where login=$1 and org=$2",
+    )
+    .bind(&login)
+    .bind(org)
+    .fetch_optional(&mut *db)
+    .await?
+    {
+        let is_sec = role == "security";
+        return Ok(User {
+            login,
+            person,
+            org: org.into(),
+            home_org: org.into(),
+            legal_dept: None,
+            via_legal_link: false,
+            security_holding: is_sec,
+            all_orgs: false,
+            role,
+        });
+    }
+    // Unified holding-wide Security (IB) department can inspect any legal entity
+    // in the holding while keeping all role restrictions intact.
+    if let Some((person, home_org)) = sqlx::query_as::<_, (String, String)>(
+        "SELECT e.id, e.org
+         FROM employed e
+         WHERE e.login=$1 AND e.role='security'
+           AND EXISTS(SELECT FROM org o WHERE o.id=$2)
+         ORDER BY e.org LIMIT 1",
     )
     .bind(&login)
     .bind(org)
@@ -265,11 +326,13 @@ async fn user(db: &mut PgConnection, h: &HeaderMap, org: &str, write: bool) -> R
         return Ok(User {
             login,
             person,
+            role: "security".into(),
             org: org.into(),
-            home_org: org.into(),
+            home_org,
             legal_dept: None,
             via_legal_link: false,
-            role,
+            security_holding: true,
+            all_orgs: false,
         });
     }
     // Cross-entity access is granted ONLY for mandate review via an explicit
@@ -294,6 +357,8 @@ async fn user(db: &mut PgConnection, h: &HeaderMap, org: &str, write: bool) -> R
         home_org,
         legal_dept: Some(legal_dept),
         via_legal_link: true,
+        security_holding: false,
+        all_orgs: false,
     })
 }
 

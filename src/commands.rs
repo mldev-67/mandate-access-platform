@@ -199,12 +199,21 @@ pub async fn handle(
     let hash = digest(&format!("{org}/{path}/{data}"));
     let mut tx = pool.begin().await?;
     let db = &mut *tx;
+    let u = user(db, &h, &org, true).await?;
+    let lock_org = if u.all_orgs {
+        require(
+            path == "alerts/read",
+            Error(409, "Выберите конкретную компанию для выполнения операции"),
+        )?;
+        u.home_org.clone()
+    } else {
+        org.clone()
+    };
     q("select id from org where id=$1 for update")
-        .bind(&org)
+        .bind(&lock_org)
         .fetch_one(&mut *db)
         .await?;
-    let u = user(db, &h, &org, true).await?;
-    tenant(db, &org).await?;
+    tenant_or_all(db, &u).await?;
     let reply = if let Some((old, reply)) = sqlx::query_as::<_, (String, V)>(
         "select hash,reply from commands where actor=$1 and key=$2",
     )
@@ -233,7 +242,14 @@ pub async fn handle(
                 }
                 Err(err @ Error(403, _)) => {
                     changes.rollback().await?;
-                    audit(db, &org, &u.login, "Отказ в доступе", command_name(&parts)).await?;
+                    audit(
+                        db,
+                        &lock_org,
+                        &u.login,
+                        "Отказ в доступе",
+                        command_name(&parts),
+                    )
+                    .await?;
                     tx.commit().await?;
                     return Err(err);
                 }
@@ -241,7 +257,7 @@ pub async fn handle(
             };
         reply["id"] = json!(id);
         reply["message"] = json!(action);
-        audit(db, &org, &u.login, action, &id).await?;
+        audit(db, &lock_org, &u.login, action, &id).await?;
         if reply["code"].is_null() {
             q("insert into commands values($1,$2,$3,$4)")
                 .bind(&u.login)
@@ -283,6 +299,37 @@ async fn apply(
     }
     match path {
         ["alerts", "read"] => {
+            if u.all_orgs {
+                if v["all"].as_bool() == Some(true) {
+                    q("INSERT INTO portal_notice_read(login, notice_id)
+                         SELECT $1, n.id FROM portal_notice n
+                          WHERE n.created_at >= now() - interval '48 hours'
+                            AND (n.recipient_person=$2 OR n.recipient_role=$3)
+                         ON CONFLICT (login, notice_id) DO NOTHING")
+                    .bind(actor)
+                    .bind(&u.person)
+                    .bind(&u.role)
+                    .execute(&mut *db)
+                    .await?;
+                } else if let Some(arr) = v["ids"].as_array() {
+                    let ids: Vec<i64> = arr.iter().filter_map(V::as_i64).collect();
+                    if !ids.is_empty() {
+                        q("INSERT INTO portal_notice_read(login, notice_id)
+                             SELECT $1, n.id FROM portal_notice n
+                              WHERE n.id = ANY($4)
+                                AND n.created_at >= now() - interval '48 hours'
+                                AND (n.recipient_person=$2 OR n.recipient_role=$3)
+                             ON CONFLICT (login, notice_id) DO NOTHING")
+                        .bind(actor)
+                        .bind(&u.person)
+                        .bind(&u.role)
+                        .bind(ids)
+                        .execute(&mut *db)
+                        .await?;
+                    }
+                }
+                return Ok(("Чтение уведомлений", "all".into(), json!({ "ok": true })));
+            }
             q("DELETE FROM portal_notice WHERE org=$1 AND created_at < now() - interval '48 hours'")
                 .bind(org)
                 .execute(&mut *db)

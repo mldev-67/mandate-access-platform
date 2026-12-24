@@ -435,16 +435,17 @@ function Portal({ user, onLock }: { user: User; onLock: () => void }) {
     setError('')
     setForm(f)
   }
-  async function send(path: string, body: object = {}, version?: number) {
+  async function send(path: string, body: object = {}, version?: number, targetOrg?: string) {
     if (busy || commands.current.signal.aborted) return false
     setBusy(true)
     if (path === 'logout') setLeaving(true)
     setError('')
-    const tag = prefix + path + JSON.stringify(body)
+    const sendPrefix = targetOrg ? 'orgs/' + targetOrg + '/' : prefix
+    const tag = sendPrefix + path + JSON.stringify(body)
     const key = pending.current.get(tag) ?? crypto.randomUUID()
     pending.current.set(tag, key)
     try {
-      const r = await fetch(api + (path === 'logout' ? path : prefix + path), {
+      const r = await fetch(api + (path === 'logout' ? path : sendPrefix + path), {
         method: 'POST',
         signal: AbortSignal.any([commands.current.signal, AbortSignal.timeout(6000)]),
         headers: {
@@ -1147,6 +1148,7 @@ function Portal({ user, onLock }: { user: User; onLock: () => void }) {
         <button type="button" className="power-row-main" onClick={() => setPowerModalId(p.id)}>
           <div className="power-row-title">
             <strong>{p.id}</strong>
+            {org.id === 'all' && p.orgCode && <Badge tone="">{p.orgCode}</Badge>}
             <span className="power-row-name">{name(p.person)}</span>
           </div>
           <small className="power-row-scope">{p.scope}</small>
@@ -1213,7 +1215,10 @@ function Portal({ user, onLock }: { user: User; onLock: () => void }) {
     return (
       <div key={s.id} className="seal-row">
         <button type="button" className="seal-row-main" onClick={() => setStamp(s)}>
-          <strong>{sealTitle}</strong>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+            <strong>{sealTitle}</strong>
+            {org.id === 'all' && s.orgCode && <Badge tone="">{s.orgCode}</Badge>}
+          </div>
           <small>
             {[locationText, s.label, s.requested_by ? 'Запросил: ' + name(s.requested_by) : null]
               .filter(Boolean)
@@ -2039,9 +2044,9 @@ function Portal({ user, onLock }: { user: User; onLock: () => void }) {
         key={c.id}
         record={c}
         employee={employee}
-        org={org.id}
+        org={c.orgId ?? org.id}
         csrf={user.csrf}
-        company={org.title}
+        company={org.id === 'all' ? c.orgTitle || c.orgCode || org.title : org.title}
         role={role}
         confirm={confirm}
         send={send}
@@ -2101,8 +2106,8 @@ function Portal({ user, onLock }: { user: User; onLock: () => void }) {
       case 'assistant':
         return (
           <Assistant
-            key={org.id}
-            org={org.id}
+            key={org.homeOrg ?? org.id}
+            org={org.homeOrg ?? org.id}
             csrf={user.csrf}
             d={d}
             self={self}
@@ -2115,11 +2120,11 @@ function Portal({ user, onLock }: { user: User; onLock: () => void }) {
       case 'workspace':
         return (
           <Workspace
-            key={org.id + user.login}
-            org={org}
+            key={(org.homeOrg ?? org.id) + user.login}
+            org={org.id === 'all' && org.homeOrg ? { ...org, id: org.homeOrg } : org}
             user={user}
             data={d}
-            prefix={prefix}
+            prefix={org.id === 'all' && org.homeOrg ? 'orgs/' + org.homeOrg + '/' : prefix}
             send={send}
             busy={busy}
           />
@@ -2613,7 +2618,9 @@ function Portal({ user, onLock }: { user: User; onLock: () => void }) {
         const filteredDevices = d.devices.filter((v) => matches(v.name, v.profile, v.ip))
         return (
           <>
-            {(security || role === 'sysadmin') && <VpnInvites org={org.id} csrf={user.csrf} />}
+            {(security || role === 'sysadmin') && org.id !== 'all' && (
+              <VpnInvites org={org.id} csrf={user.csrf} />
+            )}
             {security && (
               <Panel title="Связь с офисами">
                 {d.offices.map((o) => (
@@ -2647,7 +2654,15 @@ function Portal({ user, onLock }: { user: User; onLock: () => void }) {
             <Panel title="Профили VPN">
               {filteredDevices.length ? (
                 filteredDevices.map((v) => (
-                  <Item key={v.profile} title={v.name} text={v.profile + ' · ' + v.ip}>
+                  <Item
+                    key={v.profile}
+                    title={v.name}
+                    text={
+                      [org.id === 'all' && v.orgCode ? v.orgCode : null, v.profile, v.ip]
+                        .filter(Boolean)
+                        .join(' · ')
+                    }
+                  >
                     <Badge>
                       {v.stale
                         ? 'Ожидает ответа'
@@ -2706,6 +2721,7 @@ function Portal({ user, onLock }: { user: User; onLock: () => void }) {
             }}
             openSeal={(s) => setStamp(s)}
             goTab={(t) => go(t)}
+            goOrg={(orgId) => navigate('/' + orgId + '/' + tab)}
             renderCasesBlock={(query) => {
               const corrections = d.cases.filter((c) => {
                 const emp = d.employees.find((e) => e.id === c.person)
@@ -3226,9 +3242,11 @@ function Portal({ user, onLock }: { user: User; onLock: () => void }) {
           >
             {user.orgs.map((o) => (
               <option key={o.id} value={o.id}>
-                {o.access === 'legal_client'
-                  ? o.title + ' · Правовое сопровождение'
-                  : o.title + ' · ' + o.city}
+                {o.access === 'security_all'
+                  ? 'Все компании (холдинг)'
+                  : o.access === 'legal_client'
+                    ? o.title + ' · Правовое сопровождение'
+                    : o.title + ' · ' + o.city}
               </option>
             ))}
           </select>
@@ -3265,8 +3283,31 @@ function Portal({ user, onLock }: { user: User; onLock: () => void }) {
           </button>
           {breadcrumb}
           <div className="actions">
+            {security && user.orgs.length > 1 && (
+              <select
+                aria-label="Фильтр компании для ИБ"
+                title="Переключить компанию без повторного входа"
+                value={org.id}
+                onChange={(e) => navigate('/' + e.target.value + '/' + tab)}
+                style={{
+                  minHeight: 36,
+                  padding: '4px 10px',
+                  fontSize: 13,
+                  fontWeight: 700,
+                  borderRadius: 10,
+                  maxWidth: 230,
+                }}
+              >
+                {user.orgs.map((o) => (
+                  <option key={o.id} value={o.id}>
+                    {o.id === 'all' ? 'Все компании' : (o.code ? o.code + ' · ' : '') + o.title}
+                  </option>
+                ))}
+              </select>
+            )}
             <NotificationsBell
               alerts={d.alerts}
+              showOrg={org.id === 'all'}
               onRead={readAlerts}
               onNavigate={(linkTab, linkId) => {
                 if (nav.includes(linkTab as Tab)) {

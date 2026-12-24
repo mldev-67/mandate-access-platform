@@ -4,6 +4,9 @@ import { Badge, Empty, Item, Panel } from './ui'
 
 export type CounterpartyNotice = {
   id: string
+  orgId?: string
+  orgCode?: string | null
+  orgTitle?: string | null
   caseId: string
   powerId?: string | null
   orderNo: string
@@ -61,7 +64,7 @@ export function CounterpartyNotices({
   const [message, setMessage] = useState<string | null>(null)
   const [error, setError] = useState<string | null>(null)
 
-  const canSend = role === 'legal'
+  const canSend = role === 'legal' && org !== 'all'
 
   const load = async () => {
     try {

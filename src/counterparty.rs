@@ -17,11 +17,14 @@ pub async fn list(
     let mut tx = pool.begin().await?;
     let u = user(&mut tx, &h, &org, false).await?;
     require(can_view(&u), denied())?;
-    tenant(&mut tx, &org).await?;
+    tenant_or_all(&mut tx, &u).await?;
 
     let items = scalar::<_, V>(
         "SELECT jsonb_build_object(
             'id', n.id,
+            'orgId', n.org,
+            'orgCode', o.code,
+            'orgTitle', o.title,
             'caseId', n.case_id,
             'powerId', n.power_id,
             'orderNo', d.order_no,
@@ -44,10 +47,11 @@ pub async fn list(
             'createdAt', n.created_at
          )
          FROM counterparty_notice n
+         JOIN org o ON o.id = n.org
          JOIN dismissal d ON d.id = n.case_id AND d.org = n.org
          JOIN employee e ON e.id = d.person AND e.org = d.org
          JOIN counterparty cp ON cp.id = n.counterparty_id AND cp.org = n.org
-         WHERE n.org = $1
+         WHERE ($1 = 'all' OR n.org = $1)
          ORDER BY (n.status = 'pending') DESC, (cp.criticality = 'high') DESC, n.created_at DESC
          LIMIT 200",
     )
@@ -64,7 +68,7 @@ pub async fn list(
          )
          FROM counterparty_notice n
          JOIN counterparty cp ON cp.id = n.counterparty_id AND cp.org = n.org
-         WHERE n.org = $1",
+         WHERE ($1 = 'all' OR n.org = $1)",
     )
     .bind(&org)
     .fetch_one(&mut *tx)

@@ -8,28 +8,38 @@ type ArchiveCategory = 'all' | 'powers' | 'requests' | 'dismissals' | 'orders' |
 
 type ArchiveRecord = {
   id?: string | number
+  orgId?: string
+  orgCode?: string | null
+  orgTitle?: string | null
   category?: string
   kind?: string
   title?: string
   name?: string
+  scope?: string
   person?: string
   personName?: string
+  holderName?: string
   employeeName?: string
   number?: string
   docNumber?: string
   orderNo?: string
+  order?: string
   date?: string
   docDate?: string
+  until_date?: string
   createdAt?: string
   created?: string
   status?: string
+  stage?: string
   statusLabel?: string
   storageLocation?: string
   originalLocation?: string
   location?: string
   scanRef?: string
+  orderScanRef?: string
   ackStatus?: string
   t8Form?: string
+  formType?: string
   t8Fields?: Record<string, unknown> | string
   linked?: string[]
   details?: string | Record<string, unknown>
@@ -133,12 +143,66 @@ export function Archive({ org, title = 'Архив документов' }: { or
       if (q) qs.set('q', q)
       const res = await read<
         | ArchiveRecord[]
-        | { items?: ArchiveRecord[]; records?: ArchiveRecord[]; counts?: Record<string, number> }
+        | {
+            items?: ArchiveRecord[]
+            records?: ArchiveRecord[]
+            counts?: Record<string, number>
+            powers?: ArchiveRecord[]
+            requests?: ArchiveRecord[]
+            dismissals?: ArchiveRecord[]
+            documents?: ArchiveRecord[]
+            acts?: ArchiveRecord[]
+          }
       >(`orgs/${encodeURIComponent(org)}/archive?${qs.toString()}`)
       if (seq !== requestSeq.current) return
       if (Array.isArray(res)) {
         setItems(res)
         setCounts({})
+      } else if (res.powers || res.requests || res.dismissals || res.documents || res.acts) {
+        const powers = (res.powers ?? []).map((p) => ({
+          ...p,
+          category: 'powers',
+          title: p.title || p.scope || `МЧД ${p.id ?? ''}`,
+          personName: p.personName || p.holderName,
+          docDate: p.docDate || p.until_date || p.created,
+        }))
+        const reqs = (res.requests ?? []).map((r) => ({
+          ...r,
+          category: 'requests',
+          title:
+            r.title ||
+            (r.kind === 'pd_change' ? 'Заявление на смену ПДн' : r.scope || 'Отменённая заявка на МЧД'),
+          personName: r.personName || r.holderName,
+          status: r.status || r.stage,
+        }))
+        const dism = (res.dismissals ?? []).map((c) => ({
+          ...c,
+          category: 'dismissals',
+          title: c.title || `Увольнение (${c.formType || 'Т-8'})`,
+          personName: c.personName || c.holderName,
+          orderNo: c.orderNo || c.order,
+          scanRef: c.scanRef || c.orderScanRef,
+          status: c.status || 'completed',
+        }))
+        const docs = (res.documents ?? []).map((d) => ({
+          ...d,
+          category: d.category || 'orders',
+        }))
+        const acts = (res.acts ?? []).map((a) => ({
+          ...a,
+          category: 'other',
+          title: a.title || `Акт по печати (${a.kind || 'учёт'})`,
+          personName: a.personName || a.holderName,
+        }))
+        setItems([...powers, ...reqs, ...dism, ...docs, ...acts])
+        setCounts({
+          all: powers.length + reqs.length + dism.length + docs.length + acts.length,
+          powers: powers.length,
+          requests: reqs.length,
+          dismissals: dism.length,
+          orders: docs.length,
+          other: acts.length,
+        })
       } else {
         setItems(res.items ?? res.records ?? [])
         setCounts(res.counts ?? {})
@@ -262,6 +326,9 @@ export function Archive({ org, title = 'Архив документов' }: { or
                   <div style={{ minWidth: 0, display: 'grid', gap: 3 }}>
                     <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
                       <strong style={{ fontSize: 15.5, color: 'var(--text)' }}>{docTitle}</strong>
+                      {org === 'all' && (item.orgCode || item.orgTitle) && (
+                        <Badge tone="">{item.orgCode || item.orgTitle || ''}</Badge>
+                      )}
                       {catLabel && (
                         <span
                           style={{

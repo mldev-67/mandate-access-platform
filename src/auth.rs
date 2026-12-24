@@ -286,34 +286,77 @@ pub async fn me(State(db): State<PgPool>, h: HeaderMap) -> Result<Json<V>> {
     let mut conn = db.acquire().await?;
     let (login, csrf) = session(&mut conn, &h, false).await?;
     let remaining = step_up_fresh(&mut conn, &h).await?;
-    let orgs = scalar::<_, V>(
-        "SELECT item FROM (
-            SELECT 0 AS sort_k, o.id AS sort_id,
-                   jsonb_build_object(
-                       'id',o.id,'code',o.code,'title',o.title,'city',o.city,'hq',o.hq,
-                       'name',e.name,'person',e.id,'role',e.role,
-                       'access','employment','dataset',o.dataset
-                   ) AS item
-            FROM org o JOIN employed e ON o.id=e.org WHERE e.login=$1
-            UNION ALL
-            SELECT 1 AS sort_k, o.id AS sort_id,
-                   jsonb_build_object(
-                       'id',o.id,'code',o.code,'title',o.title,'city',o.city,'hq',o.hq,
-                       'name',e.name,'person',e.id,'role','legal',
-                       'access','legal_client','legalOrg',e.org,'legalDept',e.dept,
-                       'legalBasis',l.basis,'dataset',o.dataset
-                   ) AS item
-            FROM employed e
-            JOIN legal_client_link l
-              ON l.enabled AND l.legal_org=e.org AND l.legal_department=e.dept
-            JOIN org o ON o.id=l.org
-            WHERE e.login=$1 AND e.role='legal' AND l.org<>e.org
-              AND NOT EXISTS(SELECT FROM employed own WHERE own.login=$1 AND own.org=l.org)
-         ) list ORDER BY sort_k, sort_id",
+    let sec_home: Option<(String, String, String, String)> = sqlx::query_as(
+        "SELECT e.org, e.id, e.name, o.dataset
+         FROM employed e JOIN org o ON o.id=e.org
+         WHERE e.login=$1 AND e.role='security'
+         ORDER BY e.org LIMIT 1",
     )
     .bind(&login)
-    .fetch_all(&mut *conn)
+    .fetch_optional(&mut *conn)
     .await?;
+    let orgs = if let Some((home_org, sec_person, sec_name, sec_dataset)) = sec_home {
+        let mut list = vec![json!({
+            "id": "all",
+            "code": "ВСЕ",
+            "title": "Все компании",
+            "city": "Холдинг",
+            "hq": "Холдинг",
+            "name": sec_name,
+            "person": sec_person,
+            "role": "security",
+            "access": "security_all",
+            "homeOrg": home_org,
+            "dataset": sec_dataset
+        })];
+        let all = scalar::<_, V>(
+            "SELECT jsonb_build_object(
+                'id', o.id, 'code', o.code, 'title', o.title, 'city', o.city, 'hq', o.hq,
+                'name', $2, 'person', $3, 'role', 'security',
+                'access', CASE WHEN o.id=$4 THEN 'employment' ELSE 'security_holding' END,
+                'homeOrg', $4, 'dataset', o.dataset
+             )
+             FROM org o
+             ORDER BY (o.id = $4) DESC, o.code NULLS LAST, o.title",
+        )
+        .bind(&login)
+        .bind(&sec_name)
+        .bind(&sec_person)
+        .bind(&home_org)
+        .fetch_all(&mut *conn)
+        .await?;
+        list.extend(all);
+        list
+    } else {
+        scalar::<_, V>(
+            "SELECT item FROM (
+                SELECT 0 AS sort_k, o.id AS sort_id,
+                       jsonb_build_object(
+                           'id',o.id,'code',o.code,'title',o.title,'city',o.city,'hq',o.hq,
+                           'name',e.name,'person',e.id,'role',e.role,
+                           'access','employment','dataset',o.dataset
+                       ) AS item
+                FROM org o JOIN employed e ON o.id=e.org WHERE e.login=$1
+                UNION ALL
+                SELECT 1 AS sort_k, o.id AS sort_id,
+                       jsonb_build_object(
+                           'id',o.id,'code',o.code,'title',o.title,'city',o.city,'hq',o.hq,
+                           'name',e.name,'person',e.id,'role','legal',
+                           'access','legal_client','legalOrg',e.org,'legalDept',e.dept,
+                           'legalBasis',l.basis,'dataset',o.dataset
+                       ) AS item
+                FROM employed e
+                JOIN legal_client_link l
+                  ON l.enabled AND l.legal_org=e.org AND l.legal_department=e.dept
+                JOIN org o ON o.id=l.org
+                WHERE e.login=$1 AND e.role='legal' AND l.org<>e.org
+                  AND NOT EXISTS(SELECT FROM employed own WHERE own.login=$1 AND own.org=l.org)
+             ) list ORDER BY sort_k, sort_id",
+        )
+        .bind(&login)
+        .fetch_all(&mut *conn)
+        .await?
+    };
     Ok(Json(json!({
         "login": login,
         "csrf": csrf,

@@ -1,0 +1,34 @@
+{
+  "expo": {
+    "name": "Север · Допуск",
+    "slug": "sever-dopusk",
+    "version": "1.0.0",
+    "orientation": "portrait",
+    "userInterfaceStyle": "automatic",
+    "scheme": "severdopusk",
+    "ios": {
+      "supportsTablet": true,
+      "bundleIdentifier": "net.sever.dopusk",
+      "infoPlist": {
+        "NSFaceIDUsageDescription": "Используется для разблокировки корпоративного портала «Север · Допуск» после возврата из фона."
+      }
+    },
+    "android": {
+      "package": "net.sever.dopusk",
+      "adaptiveIcon": {
+        "backgroundColor": "#095ec8"
+      },
+      "permissions": [
+        "USE_BIOMETRIC",
+        "USE_FINGERPRINT"
+      ]
+    },
+    "web": {
+      "bundler": "metro"
+    },
+    "extra": {
+      "apiBaseUrl": "https://portal.sever.net/api/v1/",
+      "portalHost": "portal.sever.net"
+    }
+  }
+}

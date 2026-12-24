@@ -1036,18 +1036,20 @@ export function SecurityDashboard({
   openEmployee,
   openSeal,
   goTab,
+  goOrg,
   renderCasesBlock,
 }: {
   org: Org
   data: Data
   busy: boolean
   name: (id: string | null | undefined) => string
-  send: (path: string, body?: object, version?: number) => Promise<boolean>
+  send: (path: string, body?: object, version?: number, targetOrg?: string) => Promise<boolean>
   confirm: (f: Form) => void
   openPower: (id: string) => void
   openEmployee: (id: string) => void
   openSeal: (s: Seal) => void
   goTab: (tab: 'access' | 'devices' | 'employees' | 'powers' | 'seals' | 'cases' | 'events') => void
+  goOrg?: (orgId: string) => void
   renderCasesBlock: (query: string) => React.ReactNode
 }) {
   type SecTab = 'fns' | 'vpn' | 'access' | 'tasks' | 'deadlines'
@@ -1143,14 +1145,42 @@ export function SecurityDashboard({
       {view === 'tasks' && renderCasesBlock(q)}
 
       {view === 'fns' && (
-        <FnsPanel
-          mode={d.fnsMode}
-          busy={busy}
-          change={(mode) => send('fns', { mode })}
-          powers={filteredFns}
-          name={name}
-          open={openPower}
-        />
+        <>
+          {org.id === 'all' && d.offices.length > 0 && (
+            <Panel title="Статус ФНС по компаниям холдинга">
+              <div className="cmd-list">
+                {d.offices.map((o) => (
+                  <article key={o.id} className="cmd-row">
+                    <div className="cmd-row-who">
+                      <div className="cmd-row-who-body">
+                        <span className="cmd-row-title">{o.title}</span>
+                        <span className="cmd-row-sub">{o.code ? o.code + ' · ' : ''}{o.city}</span>
+                      </div>
+                    </div>
+                    <div className="cmd-row-side">
+                      <Badge tone={o.fns_mode === 'online' || !o.fns_mode ? 'ok' : 'bad'}>
+                        {o.fns_mode === 'lost' ? 'Ответ потерян' : o.fns_mode === 'offline' ? 'Нет связи' : 'На связи'}
+                      </Badge>
+                      {goOrg && (
+                        <button type="button" onClick={() => goOrg(o.id)}>
+                          Открыть компанию
+                        </button>
+                      )}
+                    </div>
+                  </article>
+                ))}
+              </div>
+            </Panel>
+          )}
+          <FnsPanel
+            mode={d.fnsMode}
+            busy={busy}
+            change={(mode) => send('fns', { mode }, undefined, org.id === 'all' ? d.offices[0]?.id : undefined)}
+            powers={filteredFns}
+            name={name}
+            open={openPower}
+          />
+        </>
       )}
 
       {view === 'vpn' && (
@@ -1163,7 +1193,7 @@ export function SecurityDashboard({
                     <span className="cmd-row-title">{v.name}</span>
                     <span className="cmd-row-sub">Профиль {v.profile}</span>
                     <div className="cmd-chips">
-                      <span className="cmd-chip">{org.title}</span>
+                      <span className="cmd-chip">{v.orgCode || v.orgTitle || org.title}</span>
                       <span className="cmd-chip muted">{v.ip}</span>
                     </div>
                   </div>
@@ -1225,7 +1255,7 @@ export function SecurityDashboard({
                       {r.resource === 'contract' ? 'Договоры поставки' : 'Складской журнал'}
                     </span>
                     <div className="cmd-chips">
-                      <span className="cmd-chip">{org.title}</span>
+                      <span className="cmd-chip">{r.orgCode || r.orgTitle || org.title}</span>
                       <span className="cmd-chip muted">до {date(r.until_date)}</span>
                     </div>
                   </div>
@@ -1258,7 +1288,7 @@ export function SecurityDashboard({
                       type="button"
                       className="primary"
                       disabled={busy}
-                      onClick={() => void send('requests/' + r.id + '/decisions', { approve: true })}
+                      onClick={() => void send('requests/' + r.id + '/decisions', { approve: true }, undefined, r.orgId)}
                     >
                       Выдать доступ
                     </button>
@@ -1286,7 +1316,7 @@ export function SecurityDashboard({
                     </button>
                     <span className="cmd-row-sub">{name(s.person)}</span>
                     <div className="cmd-chips">
-                      <span className="cmd-chip">{org.title}</span>
+                      <span className="cmd-chip">{s.orgCode || s.orgTitle || org.title}</span>
                       <span className="cmd-chip muted">{s.id}</span>
                     </div>
                   </div>
@@ -1314,7 +1344,7 @@ export function SecurityDashboard({
                     </button>
                     <span className="cmd-row-sub">{[e.job, e.dept, e.number].filter(Boolean).join(' · ')}</span>
                     <div className="cmd-chips">
-                      <span className="cmd-chip">{org.title}</span>
+                      <span className="cmd-chip">{e.orgCode || e.orgTitle || org.title}</span>
                     </div>
                   </div>
                 </div>
@@ -1340,7 +1370,7 @@ export function SecurityDashboard({
                     </button>
                     <span className="cmd-row-sub">{p.id}</span>
                     <div className="cmd-chips">
-                      <span className="cmd-chip">{org.title}</span>
+                      <span className="cmd-chip">{p.orgCode || p.orgTitle || org.title}</span>
                     </div>
                   </div>
                 </div>

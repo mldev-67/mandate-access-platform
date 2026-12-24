@@ -131,11 +131,14 @@ pub async fn list(
     let u = user(&mut tx, &h, &org, false).await?;
     require(!u.via_legal_link, denied())?;
     u.allow(&["security", "sysadmin", "hr"])?;
-    tenant(&mut tx, &org).await?;
+    tenant_or_all(&mut tx, &u).await?;
 
     let rows = scalar::<_, V>(
         "SELECT jsonb_build_object(
             'id', i.id,
+            'orgId', i.org,
+            'orgCode', o.code,
+            'orgTitle', o.title,
             'login', i.login,
             'employeeName', e.name,
             'label', i.label,
@@ -153,8 +156,9 @@ pub async fn list(
             END
          )
          FROM vpn_invite i
+         JOIN org o ON o.id = i.org
          LEFT JOIN employee e ON e.org = i.org AND e.login = i.login
-         WHERE i.org = $1
+         WHERE ($1 = 'all' OR i.org = $1)
          ORDER BY i.created_at DESC
          LIMIT 100",
     )

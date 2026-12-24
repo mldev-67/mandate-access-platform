@@ -16,10 +16,12 @@ function relativeRu(iso: string): string {
 
 export function NotificationsBell({
   alerts,
+  showOrg = false,
   onRead,
   onNavigate,
 }: {
   alerts?: AlertsState
+  showOrg?: boolean
   onRead: (body: { ids?: number[]; all?: boolean }) => Promise<boolean>
   onNavigate: (tab: string, id?: string | null) => void
 }) {
@@ -120,7 +122,10 @@ export function NotificationsBell({
                   <span className="bell-item-dot" aria-hidden="true" />
                   <span className="bell-item-body">
                     <span className="bell-item-top">
-                      <strong>{it.title}</strong>
+                      <strong>
+                        {showOrg && it.orgCode ? `[${it.orgCode}] ` : ''}
+                        {it.title}
+                      </strong>
                       <span className="bell-item-time">{relativeRu(it.createdAt)}</span>
                     </span>
                     <span className="bell-item-text">{it.body}</span>

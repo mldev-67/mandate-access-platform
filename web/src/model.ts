@@ -7,7 +7,8 @@ export type Org = {
   name: string
   person: string
   role: string
-  access?: 'employment' | 'legal_client'
+  access?: 'employment' | 'legal_client' | 'security_all' | 'security_holding'
+  homeOrg?: string
   legalOrg?: string
   legalDept?: string
   legalBasis?: string
@@ -23,6 +24,9 @@ export type User = {
 export type Person = {
   role: string
   id: string
+  orgId?: string
+  orgCode?: string | null
+  orgTitle?: string | null
   name: string
   job: string
   dept: string
@@ -53,6 +57,9 @@ export type Person = {
 }
 export type PortalAlert = {
   id: number
+  orgId?: string
+  orgCode?: string | null
+  orgTitle?: string | null
   title: string
   body: string
   kind: string
@@ -94,6 +101,9 @@ export type Power = {
   waitingSeconds?: number | null
   operationId: string | null
   id: string
+  orgId?: string
+  orgCode?: string | null
+  orgTitle?: string | null
   person: string
   scope: string
   until_date: string
@@ -105,6 +115,9 @@ export type Power = {
 }
 export type Mandate = {
   id: string
+  orgId?: string
+  orgCode?: string | null
+  orgTitle?: string | null
   person: string
   reason: string
   scope: string
@@ -140,6 +153,9 @@ export type Mandate = {
 }
 export type Seal = {
   id: string
+  orgId?: string
+  orgCode?: string | null
+  orgTitle?: string | null
   person: string | null
   label: string
   lost: boolean
@@ -207,9 +223,12 @@ export type Data = {
   powers: Power[]
   mandates: Mandate[]
   seals: Seal[]
-  acts: { id: string; person: string; seal: string; kind: string; created: string }[]
+  acts: { id: string; orgId?: string; orgCode?: string | null; orgTitle?: string | null; person: string; seal: string; kind: string; created: string }[]
   requests: {
     id: string
+    orgId?: string
+    orgCode?: string | null
+    orgTitle?: string | null
     person: string
     reason: string
     resource: string
@@ -219,6 +238,9 @@ export type Data = {
   }[]
   tasks: {
     id: string
+    orgId?: string
+    orgCode?: string | null
+    orgTitle?: string | null
     case_id: string | null
     person: string
     kind: string
@@ -228,6 +250,9 @@ export type Data = {
   cases: Dismissal[]
   devices: {
     manageable?: boolean
+    orgId?: string
+    orgCode?: string | null
+    orgTitle?: string | null
     profile: string
     ip: string
     name: string
@@ -235,7 +260,7 @@ export type Data = {
     connected: boolean
     stale: boolean
   }[]
-  offices: (Org & { online: boolean })[]
+  offices: (Org & { online: boolean; fns_mode?: FnsMode })[]
   tickets: { id: string; person: string; kind: string; subject: string; result: string }[]
   equipment: { id: string; person: string; label: string }[]
   shipment: { stage: number; received: number; stock: number; act: string }
@@ -360,6 +385,9 @@ export type DismissalProgress = {
 
 export type Dismissal = {
   id: string
+  orgId?: string
+  orgCode?: string | null
+  orgTitle?: string | null
   person: string
   order: string
   effective: string
