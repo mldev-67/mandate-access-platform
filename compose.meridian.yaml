@@ -33,8 +33,14 @@ services:
     environment:
       VPN_ENDPOINT: "${VPN_ENDPOINT:-203.0.113.10:51828}"
       VPN_SERVER_PUBKEY: "${VPN_SERVER_PUBKEY:-}"
+      ASSISTANT_URL: "${ASSISTANT_URL:-}"
+      ASSISTANT_MODEL: "${ASSISTANT_MODEL:-}"
+      ASSISTANT_API_KEY: "${ASSISTANT_API_KEY:-}"
+    networks: [data,edge,monitor,inference,ai_egress]
     volumes:
       - ./.local/server/public:/keys/public:ro
       - ./.local/tls/ca.crt:/tls/ca.crt:ro
   vpn:
     ports: !override ["${VPN_BIND:-127.0.0.1}:${VPN_PORT:-51829}:51828/udp"]
+networks:
+  ai_egress: {}

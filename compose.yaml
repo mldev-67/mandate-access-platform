@@ -101,6 +101,9 @@ services:
     environment:
       DATABASE_URL: postgres://portal_web:${RUNTIME_PASS:?}@db/${SEVER_DB:-portal}
       GW_TOKEN: ${GW_TOKEN:?}
+      ASSISTANT_URL: ${ASSISTANT_URL:-}
+      ASSISTANT_MODEL: ${ASSISTANT_MODEL:-}
+      ASSISTANT_API_KEY: ${ASSISTANT_API_KEY:-}
     networks: [data,edge,monitor,inference]
     depends_on:
       migrate: {condition: service_completed_successfully}
