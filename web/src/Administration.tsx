@@ -302,7 +302,29 @@ export function Organization({
             </span>
           </button>
           <small>Сотрудников · {count}</small>
-          {hr && <button onClick={() => confirm(editUnit(u))}>Изменить</button>}
+          {hr && (
+            <div className="actions">
+              <button onClick={() => confirm(editUnit(u))}>Изменить</button>
+              <button
+                className="danger"
+                onClick={() =>
+                  confirm({
+                    title: 'Удалить подразделение «' + u.name + '»?',
+                    help:
+                      count > 0 || children.length > 0
+                        ? 'Подразделение содержит сотрудников или дочерние подразделения. Сначала переведите сотрудников и перенесите вложенные отделы.'
+                        : 'Подразделение будет удалено из структуры компании.',
+                    path: 'units/' + u.id + '/delete',
+                    fields: [],
+                    submit: 'Удалить',
+                    danger: true,
+                  })
+                }
+              >
+                Удалить
+              </button>
+            </div>
+          )}
         </div>
         {show && (
           <div className="unit-directory">
@@ -469,7 +491,7 @@ export function VpnInvites({ org, csrf }: { org: string; csrf: string }) {
         </div>
         {error && <Badge>{error}</Badge>}
         {createdCode && (
-          <div className="panel" style={{ padding: '10px 12px', border: '1px solid var(--accent)' }}>
+          <div className="panel" style={{ padding: '10px 12px', border: '1px solid var(--blue-line)' }}>
             <small>Одноразовый код (показывается один раз):</small>{' '}
             <strong style={{ fontFamily: 'monospace', userSelect: 'all' }}>{createdCode}</strong>
           </div>

@@ -1,5 +1,5 @@
 import { type Power, type FnsMode } from './model'
-import { Panel, Item } from './ui'
+import { Panel, Item, Empty } from './ui'
 
 const modes = {
   online: [
@@ -83,39 +83,48 @@ type Props = {
 export function FnsPanel({ mode, busy, powers, change, open, name }: Props) {
   const pending = powers.filter(waiting)
   const confirmed = powers.filter((p) => p.syncStatus === 'confirmed')
+  const list = [...pending, ...confirmed]
   return (
-    <Panel title="Имитатор ФНС">
-      <div role="group" aria-label="Режим работы ФНС" className="actions">
-        {(Object.keys(modes) as FnsMode[]).map((k) => (
-          <button
-            key={k}
-            className={mode === k ? 'primary' : ''}
-            aria-pressed={mode === k}
-            disabled={busy}
-            onClick={() => {
-              if (mode !== k) change(k)
-            }}
-          >
-            {modes[k][0]}
-          </button>
-        ))}
-      </div>
-      <p>{modes[mode]?.[1] ?? 'Статус ФНС неизвестен.'}</p>
-      {mode !== 'online' && (
-        <div className="alert">
-          Подписание договоров и новых МЧД внутри портала заблокировано. Отзыв принимается в очередь (HTTP
-          202). Пока нет квитанции ФНС, внешняя подпись личной ЭП в ЭДО (Диадок/СБИС) может оставаться
-          возможной — при простое уведомите контрагентов вручную.
+    <>
+      <Panel title="Имитатор ФНС">
+        <div role="group" aria-label="Режим работы ФНС" className="actions">
+          {(Object.keys(modes) as FnsMode[]).map((k) => (
+            <button
+              key={k}
+              className={mode === k ? 'primary' : ''}
+              aria-pressed={mode === k}
+              disabled={busy}
+              onClick={() => {
+                if (mode !== k) change(k)
+              }}
+            >
+              {modes[k][0]}
+            </button>
+          ))}
         </div>
-      )}
-      {[...pending, ...confirmed].map((p) => (
-        <div key={p.id} className="block">
-          <Item title={p.id + ' · ' + name(p.person)}>
-            <button onClick={() => open(p.id)}>К доверенности</button>
-          </Item>
-          <FnsStatus power={p} summary />
-        </div>
-      ))}
-    </Panel>
+        <p>{modes[mode]?.[1] ?? 'Статус ФНС неизвестен.'}</p>
+        {mode !== 'online' && (
+          <div className="alert">
+            Подписание договоров и новых МЧД внутри портала заблокировано. Отзыв принимается в очередь (HTTP
+            202). Пока нет квитанции ФНС, внешняя подпись личной ЭП в ЭДО (Диадок/СБИС) может оставаться
+            возможной — при простое уведомите контрагентов вручную.
+          </div>
+        )}
+      </Panel>
+      <Panel title="Статусы МЧД в ФНС">
+        {list.length ? (
+          list.map((p) => (
+            <div key={p.id} className="block">
+              <Item title={p.id + ' · ' + name(p.person)}>
+                <button onClick={() => open(p.id)}>К доверенности</button>
+              </Item>
+              <FnsStatus power={p} summary />
+            </div>
+          ))
+        ) : (
+          <Empty>Нет операций, ожидающих или подтверждённых ФНС</Empty>
+        )}
+      </Panel>
+    </>
   )
 }

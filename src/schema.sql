@@ -40,7 +40,7 @@ CREATE TABLE IF NOT EXISTS act(
 );
 CREATE TABLE IF NOT EXISTS request(
  id text primary key default gen_random_uuid()::text,org text not null,person text not null,foreign key(org,person) references employee(org,id),
- resource text,reason text,until_date date,status text default 'director',director text,security text,comment text,created timestamptz default now()
+ resource text,reason text,until_date date,status text default 'security',director text,security text,comment text,created timestamptz default now()
 );
 CREATE TABLE IF NOT EXISTS dismissal(
  id text primary key default gen_random_uuid()::text,org text,person text unique references employee,actor text,reason text,created timestamptz default now()
@@ -306,13 +306,16 @@ CREATE TABLE IF NOT EXISTS backup_report(
 );
 -- Contacts are demo-only and never enter the employee API or audit.
 CREATE TABLE IF NOT EXISTS notice_contact(
- person text PRIMARY KEY REFERENCES employee(id), mailbox text NOT NULL CHECK(mailbox ~ '^[a-z0-9._-]+@example\.test$'),
+ person text PRIMARY KEY REFERENCES employee(id), mailbox text NOT NULL,
  verified_at timestamptz NOT NULL, disabled_at timestamptz
 );
+ALTER TABLE notice_contact DROP CONSTRAINT IF EXISTS notice_contact_mailbox_check;
+ALTER TABLE notice_contact ADD CONSTRAINT notice_contact_mailbox_check
+    CHECK (btrim(mailbox) <> '' AND length(mailbox) <= 120 AND mailbox ~ '^[^@\s]+@[^@\s]+\.[^@\s]+$');
 ALTER TABLE notice_contact ADD COLUMN IF NOT EXISTS phone text;
 ALTER TABLE notice_contact DROP CONSTRAINT IF EXISTS notice_contact_phone_check;
 ALTER TABLE notice_contact ADD CONSTRAINT notice_contact_phone_check
-    CHECK (phone IS NULL OR phone ~ '^\+7900000[0-9]{4}$');
+    CHECK (phone IS NULL OR phone ~ '^\+?[0-9\s\-\(\)]{7,20}$');
 ALTER TABLE operation ADD COLUMN IF NOT EXISTS handed_at timestamptz;
 ALTER TABLE operation ADD COLUMN IF NOT EXISTS handed_by text REFERENCES account(login);
 ALTER TABLE operation ADD COLUMN IF NOT EXISTS handover_ref text;
@@ -377,3 +380,15 @@ CREATE TABLE IF NOT EXISTS counterparty_notice(
     UNIQUE (case_id, counterparty_id)
 );
 CREATE INDEX IF NOT EXISTS counterparty_notice_org_case ON counterparty_notice(org, case_id);
+
+-- Seal type & serial number for multi-copy tracking.
+ALTER TABLE seal ADD COLUMN IF NOT EXISTS seal_type text;
+ALTER TABLE seal ADD COLUMN IF NOT EXISTS serial_no text;
+
+-- Remove director from access request workflow.
+ALTER TABLE request ALTER COLUMN status SET DEFAULT 'security';
+UPDATE request SET status='security' WHERE status='director';
+
+-- Security confirmation of completed dismissal tasks.
+ALTER TABLE dismissal ADD COLUMN IF NOT EXISTS security_confirmed_at timestamptz;
+ALTER TABLE dismissal ADD COLUMN IF NOT EXISTS security_confirmed_by text;

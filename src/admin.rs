@@ -178,6 +178,44 @@ async fn unit(db: &mut PgConnection, u: &User, id: Option<&str>, v: &V) -> Resul
     }
 }
 
+async fn delete_unit(db: &mut PgConnection, u: &User, id: &str) -> Result<Outcome> {
+    u.allow(&["hr"])?;
+    let name: String = scalar("SELECT name FROM department WHERE org=$1 AND id=$2 FOR UPDATE")
+        .bind(&u.org)
+        .bind(id)
+        .fetch_one(&mut *db)
+        .await?;
+    let has_children: bool =
+        scalar("SELECT EXISTS(SELECT FROM department WHERE org=$1 AND parent=$2)")
+            .bind(&u.org)
+            .bind(id)
+            .fetch_one(&mut *db)
+            .await?;
+    require(
+        !has_children,
+        Error(409, "Сначала удалите или перенесите дочерние подразделения"),
+    )?;
+    let has_employees: bool =
+        scalar("SELECT EXISTS(SELECT FROM employee WHERE org=$1 AND dept=$2)")
+            .bind(&u.org)
+            .bind(&name)
+            .fetch_one(&mut *db)
+            .await?;
+    require(
+        !has_employees,
+        Error(
+            409,
+            "В подразделении есть сотрудники — сначала переведите их",
+        ),
+    )?;
+    q("DELETE FROM department WHERE org=$1 AND id=$2")
+        .bind(&u.org)
+        .bind(id)
+        .execute(db)
+        .await?;
+    done("Подразделение удалено", id)
+}
+
 async fn transfer(db: &mut PgConnection, u: &User, id: &str, v: &V) -> Result<Outcome> {
     u.allow(&["hr"])?;
     require(id != u.person && v.get("role").is_none(), denied())?;
@@ -275,6 +313,7 @@ pub async fn apply(db: &mut PgConnection, u: &User, path: &[&str], v: &V) -> Res
     match path {
         ["units"] => unit(db, u, None, v).await,
         ["units", id, "edit"] => unit(db, u, Some(id), v).await,
+        ["units", id, "delete"] => delete_unit(db, u, id).await,
         ["employees", id, "transfer"] => transfer(db, u, id, v).await,
         ["accounts", id, "logout"] => {
             u.allow(&["sysadmin"])?;

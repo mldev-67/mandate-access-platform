@@ -1,16 +1,54 @@
 import { useEffect, useRef, type ReactNode } from 'react'
 import { FontAwesomeIcon as Icon } from '@fortawesome/react-fontawesome'
-import { faXmark, faInbox } from '@fortawesome/free-solid-svg-icons'
+import { faXmark, faInbox, faMagnifyingGlass } from '@fortawesome/free-solid-svg-icons'
 import { initials } from './model'
-export function Badge({ children: t }: { children: string }) {
-  const tone = /Отозван|Заблок|Вне штата|Утра|Отклон|Срок ист|Недоступ/.test(t)
-    ? 'bad'
-    : /Истекает|^У |Идёт|не подтвержд|^На |Ожида|К форм|Приостанов/.test(t)
-      ? 'warn'
-      : /Нет|Закры|Отмен|Свобод|Отключ/.test(t)
-        ? 'neutral'
-        : ''
+export function Badge({ children: t, tone: forced }: { children: string; tone?: 'ok' | 'warn' | 'bad' | 'neutral' | '' }) {
+  const tone =
+    forced ??
+    (/Отозван|Заблок|Вне штата|Утра|Отклон|Срок ист|Недоступ/.test(t)
+      ? 'bad'
+      : /Подтверждено/.test(t)
+        ? 'ok'
+        : /Истекает|^У |Идёт|не подтвержд|^На |Ожида|К форм|Приостанов|ждёт подтвержд/.test(t)
+          ? 'warn'
+          : /Нет|Закры|Отмен|Свобод|Отключ/.test(t)
+            ? 'neutral'
+            : '')
   return <span className={'badge ' + tone}>{t}</span>
+}
+export function SearchBar({
+  value,
+  onChange,
+  placeholder = 'Поиск…',
+  ariaLabel = 'Поиск',
+}: {
+  value: string
+  onChange: (value: string) => void
+  placeholder?: string
+  ariaLabel?: string
+}) {
+  return (
+    <div className="search-bar">
+      <Icon icon={faMagnifyingGlass} aria-hidden="true" />
+      <input
+        type="search"
+        aria-label={ariaLabel}
+        value={value}
+        onChange={(e) => onChange(e.target.value)}
+        placeholder={placeholder}
+      />
+      {value && (
+        <button
+          type="button"
+          className="search-clear"
+          aria-label="Очистить поиск"
+          onClick={() => onChange('')}
+        >
+          <Icon icon={faXmark} />
+        </button>
+      )}
+    </div>
+  )
 }
 export function Avatar({ name }: { name: string }) {
   return <span className="avatar">{initials(name)}</span>

@@ -15,6 +15,46 @@ fn confirm_number(v: &V, number: &str) -> Result<()> {
         ),
     )
 }
+fn validate_email(raw: &str) -> Result<String> {
+    let s = raw.trim();
+    if !(5..=120).contains(&s.len()) || s.chars().any(|c| c.is_whitespace() || c.is_control()) {
+        return Err(invalid());
+    }
+    let Some((local, domain)) = s.split_once('@') else {
+        return Err(invalid());
+    };
+    if local.is_empty()
+        || domain.is_empty()
+        || domain.contains('@')
+        || !domain.contains('.')
+        || domain.starts_with('.')
+        || domain.ends_with('.')
+        || domain.contains("..")
+    {
+        return Err(invalid());
+    }
+    Ok(s.to_owned())
+}
+
+fn validate_phone(v: &V) -> Result<Option<String>> {
+    let Some(raw) = v["phone"].as_str() else {
+        return Ok(None);
+    };
+    let s = raw.trim();
+    if s.is_empty() {
+        return Ok(None);
+    }
+    let tail = s.strip_prefix('+').unwrap_or(s);
+    if !(7..=20).contains(&tail.len())
+        || !tail
+            .bytes()
+            .all(|b| b.is_ascii_digit() || matches!(b, b' ' | b'-' | b'(' | b')'))
+    {
+        return Err(invalid());
+    }
+    Ok(Some(s.to_owned()))
+}
+
 fn revision(v: &V) -> Result<i32> {
     v["revision"]
         .as_i64()
@@ -46,12 +86,15 @@ fn command_name(parts: &[&str]) -> &'static str {
         ["workspace", ..] => "Общение и файлы",
         ["notifications", _, "handed"] => "Вручение уведомления",
         ["accounts", _, "logout"] => "Завершение сеансов",
+        ["me", "contact"] => "Личные контакты",
+        ["units", _, "delete"] => "Удаление подразделения",
         ["units", ..] => "Управление отделами",
         ["employees", _, "transfer"] => "Перевод сотрудника",
         ["employees"] => "Приём сотрудника",
         ["employees", _, "certificate"] => "Учёт сертификата",
         ["cases", _, "correct"] => "Исправление увольнения",
         ["cases", _, "review"] => "Проверка исправления увольнения",
+        ["cases", _, "confirm-security"] => "Подтверждение задач ИБ",
         ["employees", _, "suspend"] => "Приостановка сотрудника",
         ["employees", _, "resume"] => "Возврат сотрудника в штат",
         ["employments", _, "cancel"] => "Отмена приказа",
@@ -177,6 +220,26 @@ async fn apply(
         ["notifications", id, "handed"] => crate::notify::handed(db, u, id, v).await,
         ["accounts", _, "logout"] | ["units", ..] | ["employees", _, "transfer"] => {
             admin::apply(db, u, path, v).await
+        }
+        ["me", "contact"] => {
+            require(!u.via_legal_link, denied())?;
+            let email = validate_email(v["email"].as_str().unwrap_or_default())?;
+            let phone = validate_phone(v)?;
+            q(
+                "INSERT INTO notice_contact(person, mailbox, phone, verified_at, disabled_at)
+               VALUES($1, $2, $3, now(), NULL)
+               ON CONFLICT (person) DO UPDATE
+               SET mailbox=EXCLUDED.mailbox,
+                   phone=EXCLUDED.phone,
+                   verified_at=now(),
+                   disabled_at=NULL",
+            )
+            .bind(&u.person)
+            .bind(&email)
+            .bind(&phone)
+            .execute(db)
+            .await?;
+            done("Контакты сохранены", &u.person)
         }
         ["employees"] => {
             u.allow(&["hr"])?;
@@ -336,6 +399,43 @@ async fn apply(
             )
         }
         ["cases", id, action @ ("correct" | "review")] => correct_case(db, u, id, action, v).await,
+        ["cases", id, "confirm-security"] => {
+            u.allow(&["security"])?;
+            let person: String = scalar(
+                "SELECT person FROM dismissal WHERE org=$1 AND id=$2 AND cancelled IS NULL AND corrected IS NULL FOR UPDATE",
+            )
+            .bind(org)
+            .bind(id)
+            .fetch_one(&mut *db)
+            .await?;
+            let pending: bool = scalar(
+                "SELECT EXISTS(SELECT FROM task WHERE case_id=$1 AND closed IS NULL)
+                     OR EXISTS(SELECT FROM power WHERE org=$2 AND person=$3 AND status IN ('registering','revoking'))
+                     OR EXISTS(SELECT FROM dismissal WHERE org=$2 AND id=$1 AND effective > now())",
+            )
+            .bind(id)
+            .bind(org)
+            .bind(&person)
+            .fetch_one(&mut *db)
+            .await?;
+            require(
+                !pending,
+                Error(
+                    409,
+                    "Сначала закройте все задачи по увольнению и дождитесь ответа ФНС",
+                ),
+            )?;
+            q("UPDATE dismissal
+                 SET security_confirmed_at=coalesce(security_confirmed_at, now()),
+                     security_confirmed_by=coalesce(security_confirmed_by, $3)
+                 WHERE org=$1 AND id=$2")
+            .bind(org)
+            .bind(id)
+            .bind(actor)
+            .execute(db)
+            .await?;
+            done("Выполнение задач ИБ подтверждено", id)
+        }
         ["employments", id, "cancel"] => {
             u.allow(&["hr"])?;
             require(*id != u.person, denied())?;
@@ -483,7 +583,20 @@ async fn apply(
                     require(val == org, denied())?;
                 }
             }
-            let target_person: String = if u.role == "director" && path.len() == 1 {
+            let target_person: String = if let Some(id) = path.get(1) {
+                let mp: String = scalar(
+                    "SELECT person FROM mandate_request WHERE org=$1 AND id=$2 AND stage='returned'",
+                )
+                .bind(org)
+                .bind(id)
+                .fetch_one(&mut *db)
+                .await?;
+                require(
+                    mp == u.person || matches!(u.role.as_str(), "director" | "hr"),
+                    denied(),
+                )?;
+                mp
+            } else if matches!(u.role.as_str(), "director" | "hr") {
                 if let Some(pid) = v
                     .get("person")
                     .and_then(V::as_str)
@@ -498,6 +611,12 @@ async fn apply(
             } else {
                 u.person.clone()
             };
+            if u.role == "director" && target_person == u.person && path.len() == 1 {
+                return Err(Error(
+                    403,
+                    "Директор не может оформлять МЧД на себя — выберите сотрудника",
+                ));
+            }
             let scope = field(v, "scope")?;
             let end = until(v)?;
             let reason = field(v, "reason")?;
@@ -523,7 +642,7 @@ async fn apply(
                 .bind(id)
                 .bind(&u.person)
                 .bind(exclusions)
-                .bind(u.role == "director")
+                .bind(matches!(u.role.as_str(), "director" | "hr"))
                 .fetch_one(db)
                 .await?
             } else {
@@ -743,7 +862,7 @@ async fn apply(
                 )?;
             }
             let reason = field(v, "reason")?;
-            if let Some(id)=scalar::<_,String>("select id from request where person=$1 and resource=$2 and status in('granted','manager','director','security') and until_date>=current_date").bind(&u.person).bind(resource).fetch_optional(&mut *db).await?{return done("Заявка уже существует",&id)}
+            if let Some(id)=scalar::<_,String>("select id from request where person=$1 and resource=$2 and status in('granted','manager','security') and until_date>=current_date").bind(&u.person).bind(resource).fetch_optional(&mut *db).await?{return done("Заявка уже существует",&id)}
             let managed = scalar::<_, bool>(
                 "SELECT EXISTS(SELECT FROM employee_supervisor WHERE org=$1 AND person=$2)",
             )
@@ -754,7 +873,7 @@ async fn apply(
             let (stage, message) = if managed {
                 ("manager", "Заявка передана руководителю")
             } else {
-                ("director", "Заявка передана директору")
+                ("security", "Заявка передана в ИБ")
             };
             let id: String = scalar(
                 "INSERT INTO request(org,person,resource,reason,until_date,status)
@@ -771,12 +890,13 @@ async fn apply(
             done(message, &id)
         }
         ["requests", id, "decisions"] => {
+            require(u.role != "director", denied())?;
             let r=q("select * from request where org=$1 and id=$2 and until_date>=current_date for update").bind(org).bind(id).fetch_one(&mut *db).await?;
             let holder: &str = r.get("person");
             employee(db, u, holder).await?;
             let st: &str = r.get("status");
             require(
-                matches!(st, "manager" | "director" | "security"),
+                matches!(st, "manager" | "security"),
                 Error(409, "Решение принято"),
             )?;
             require(
@@ -811,8 +931,6 @@ async fn apply(
             let next = if !approved {
                 "rejected"
             } else if st == "manager" {
-                "director"
-            } else if st == "director" {
                 "security"
             } else {
                 "granted"
@@ -821,8 +939,6 @@ async fn apply(
             done(
                 if !approved {
                     "Заявка отклонена"
-                } else if next == "director" {
-                    "Передано директору"
                 } else if next == "security" {
                     "Передано в ИБ"
                 } else {
@@ -1285,6 +1401,37 @@ mod tests {
         assert!(matches!(revision(&json!({"revision":1})), Ok(1)));
         for n in [0_i64, -1, 4_294_967_297] {
             assert!(revision(&json!({"revision":n})).is_err());
+        }
+    }
+    #[test]
+    fn contact_validation_accepts_standard_email_and_optional_phone() {
+        assert!(matches!(
+            validate_email("  user.name+1@company.ru "),
+            Ok(s) if s == "user.name+1@company.ru"
+        ));
+        for bad in [
+            "",
+            "a@b",
+            "bad email@test.ru",
+            "@test.ru",
+            "user@.ru",
+            "user@ru.",
+            "a@b..c",
+            "a@b@c.ru",
+        ] {
+            assert!(validate_email(bad).is_err(), "expected error for {bad}");
+        }
+        assert!(matches!(validate_phone(&json!({})), Ok(None)));
+        assert!(matches!(validate_phone(&json!({"phone": "   "})), Ok(None)));
+        assert!(matches!(
+            validate_phone(&json!({"phone": "+7 (900) 123-45-67"})),
+            Ok(Some(s)) if s == "+7 (900) 123-45-67"
+        ));
+        for bad in ["123", "+7abc1234567", "+123456789012345678901"] {
+            assert!(
+                validate_phone(&json!({"phone": bad})).is_err(),
+                "expected error for {bad}"
+            );
         }
     }
 }

@@ -29,6 +29,7 @@ import {
   faBars,
   faChevronRight,
   faChevronLeft,
+  faChevronDown,
   faSort,
   faSortUp,
   faSortDown,
@@ -38,7 +39,6 @@ import {
   faClockRotateLeft,
   faNetworkWired,
   faLaptop,
-  faListCheck,
   faTruck,
   faHeadset,
   faFileLines,
@@ -49,7 +49,7 @@ import {
   faLock,
   faXmark,
 } from '@fortawesome/free-solid-svg-icons'
-import { Avatar, Badge, Modal, Empty, Panel, Item } from './ui'
+import { Avatar, Badge, Modal, Empty, Panel, Item, SearchBar } from './ui'
 import {
   type User,
   type Data,
@@ -97,7 +97,6 @@ const tabs = {
   shipment: ['Поставка', faTruck],
   tickets: ['Поддержка', faHeadset],
   equipment: ['Техника', faLaptop],
-  tasks: ['Задачи', faListCheck],
 } as const
 type Tab = keyof typeof tabs
 const basic: Tab[] = ['me', 'mandates', 'access', 'office', 'tickets', 'assistant']
@@ -105,8 +104,8 @@ const navigation: Record<string, Tab[]> = {
   sysadmin: ['accounts', 'devices', 'mandates'],
   dba: ['database', 'mandates'],
   manager: ['team', 'access', 'office', 'mandates'],
-  hr: ['employees', 'seals', 'cases', 'powers', 'tasks', 'mandates'],
-  director: ['sign', 'powers', 'mandates', 'access', 'tasks', 'shipment'],
+  hr: ['employees', 'seals', 'cases', 'powers', 'mandates'],
+  director: ['sign', 'powers', 'mandates', 'shipment'],
   security: ['control', 'access', 'devices', 'employees', 'powers', 'seals', 'cases', 'events', 'mandates'],
   it: ['tickets', 'equipment', 'mandates'],
   legal: ['mandates'],
@@ -280,6 +279,12 @@ function Portal({ user, onLock }: { user: User; onLock: () => void }) {
     [pageSize, setPageSize] = useState(25)
   const [sort, setSort] = useState({ i: 0, dir: 1 })
   const [stamp, setStamp] = useState<Seal>()
+  const [powerModalId, setPowerModalId] = useState<string>()
+  const [tabSearch, setTabSearch] = useState('')
+  const [expandedPowers, setExpandedPowers] = useState<Record<string, boolean>>({})
+  const [expandedSealTypes, setExpandedSealTypes] = useState<Record<string, boolean>>({})
+  const [expandedCases, setExpandedCases] = useState<Record<string, boolean>>({})
+  const [taskFilter, setTaskFilter] = useState<'all' | 'pending' | 'ready' | 'confirmed'>('all')
   const [stepUpNeeded, setStepUpNeeded] = useState(false)
   const [report, setReport] = useState<{ report: Record<string, unknown>; sha256: string }>()
   const pending = useRef(new Map<string, string>())
@@ -334,14 +339,19 @@ function Portal({ user, onLock }: { user: User; onLock: () => void }) {
     setError('')
     setDoc(undefined)
     setStamp(undefined)
+    setPowerModalId(undefined)
     window.scrollTo(0, 0)
   }, [loc.pathname])
+  useEffect(() => {
+    setTabSearch('')
+  }, [tab, org.id])
   useEffect(() => {
     setSearch('')
     setOnly('all')
     setDeptFilter('')
     setCityFilter('')
     setPage(1)
+    setTaskFilter('all')
   }, [org.id])
   useEffect(() => {
     if (!open) return
@@ -529,9 +539,6 @@ function Portal({ user, onLock }: { user: User; onLock: () => void }) {
       (a, b) => sort.dir * values(a)[sort.i].localeCompare(values(b)[sort.i], 'ru', { numeric: true }),
     )
   }
-  const activeFilterCount = [search.trim(), only !== 'all' ? only : '', deptFilter, cityFilter].filter(
-    Boolean,
-  ).length
   const newEmployee = () =>
     confirm({
       title: 'Принять сотрудника',
@@ -563,12 +570,16 @@ function Portal({ user, onLock }: { user: User; onLock: () => void }) {
       path: m ? 'mandates/' + m.id + '/resubmit' : 'mandates',
       submit: 'Отправить юристу',
       help: director
-        ? 'Выберите сотрудника (или себя). После проверки юристом документ повторно поступит вам на подпись.'
-        : legal
-          ? 'Выберите типовой шаблон или заполните вручную. Вашу заявку проверит другой юрист, затем подпишет директор.'
-          : 'Выберите типовой шаблон или заполните вручную. Заявку проверит юрист, затем подпишет директор доверителя.',
+        ? 'Выберите сотрудника (кроме себя). После проверки юристом документ поступит вам на подпись.'
+        : isHr
+          ? 'Выберите сотрудника. Заявку проверит юрист, затем подпишет директор доверителя.'
+          : legal
+            ? 'Выберите типовой шаблон или заполните вручную. Вашу заявку проверит другой юрист, затем подпишет директор.'
+            : 'Выберите типовой шаблон или заполните вручную. Заявку проверит юрист, затем подпишет директор доверителя.',
       fields: [
-        ...(!m && director ? ([['person', 'Сотрудник (на кого оформляется МЧД)', 'person', person]] as Field[]) : []),
+        ...(!m && (director || isHr)
+          ? ([['person', 'Сотрудник (на кого оформляется МЧД)', 'person', director ? '' : person]] as Field[])
+          : []),
         ...(m || !d.mandateTemplates?.length ? [] : ([['template', 'Шаблон полномочий', 'template']] as Field[])),
         ['scope', scope[1], 'textarea', m?.scope ?? firstTemplate?.scope ?? requestedScope],
         ['exclusions', 'Ограничения (исключения)', 'textarea', m?.exclusions ?? firstTemplate?.exclusions ?? ''],
@@ -577,9 +588,15 @@ function Portal({ user, onLock }: { user: User; onLock: () => void }) {
       ],
     })
   }
+  const matches = (...parts: (string | null | undefined)[]) => {
+    const q = tabSearch.trim().toLowerCase()
+    if (!q) return true
+    return parts.some((p) => (p ?? '').toLowerCase().includes(q))
+  }
   function registry() {
     const depts = d.facets?.depts ?? []
     const cities = d.facets?.cities ?? []
+    const extraFilterCount = [only !== 'all' ? only : '', deptFilter, cityFilter].filter(Boolean).length
     return (
       <>
         <div className="bar tools">
@@ -589,10 +606,6 @@ function Portal({ user, onLock }: { user: User; onLock: () => void }) {
               : `${employees.length} из ${d.employees.length} · ${org.city}`}
           </span>
           <div className="actions">
-            <button aria-expanded={filter} onClick={() => setFilter(!filter)}>
-              <I icon={faSliders} />
-              Фильтры{activeFilterCount ? ' · ' + activeFilterCount : ''}
-            </button>
             {isHr && (
               <>
                 <button
@@ -620,19 +633,27 @@ function Portal({ user, onLock }: { user: User; onLock: () => void }) {
             )}
           </div>
         </div>
+        <div className="search-row">
+          <SearchBar
+            value={search}
+            onChange={(val) => {
+              setSearch(val)
+              setPage(1)
+            }}
+            placeholder={
+              org.dataset === 'meridian'
+                ? 'Поиск по ФИО, табельному номеру, должности…'
+                : 'Поиск по ФИО, табельному номеру, должности или ИНН…'
+            }
+            ariaLabel="Поиск сотрудников"
+          />
+          <button aria-expanded={filter} onClick={() => setFilter(!filter)}>
+            <I icon={faSliders} />
+            Фильтры{extraFilterCount ? ' · ' + extraFilterCount : ''}
+          </button>
+        </div>
         {filter && (
           <div className="filters">
-            <input
-              aria-label="Поиск"
-              value={search}
-              onChange={(e) => {
-                setSearch(e.target.value)
-                setPage(1)
-              }}
-              placeholder={
-                org.dataset === 'meridian' ? 'ФИО, должность или табельный номер' : 'ФИО, табельный номер или ИНН'
-              }
-            />
             {isLarge && depts.length > 0 && (
               <select
                 aria-label="Подразделение"
@@ -844,8 +865,42 @@ function Portal({ user, onLock }: { user: User; onLock: () => void }) {
       </>
     )
   }
-  function power(p: Power) {
-    const blocked = d.employees.find((e) => e.id === p.person)?.active === false
+  function powerStepper(powerStatus: string) {
+    const index = (
+      {
+        legal: 0,
+        draft: 1,
+        registering: 2,
+        active: 3,
+        revoking: 2,
+        revoked: 3,
+      } as Record<string, number>
+    )[powerStatus]
+    if (index == null) return null
+    return (
+      <ol className="steps" aria-label="Статус прохождения доверенности">
+        {['Юрист', 'Директор', 'ФНС'].map((step, i) => (
+          <Fragment key={step}>
+            {i > 0 && (
+              <li className={'step-arrow' + (index >= i ? ' done' : '')} aria-hidden="true">
+                →
+              </li>
+            )}
+            <li
+              className={'step-pill ' + (index > i ? 'done' : i === index ? 'current' : 'waiting')}
+              aria-current={index === i ? 'step' : undefined}
+            >
+              <span className="step-dot" aria-hidden="true">
+                {index > i ? '✓' : i + 1}
+              </span>
+              {step}
+            </li>
+          </Fragment>
+        ))}
+      </ol>
+    )
+  }
+  function powerActions(p: Power, blocked: boolean) {
     const needsNew =
       p.person === person &&
       p.status === 'revoked' &&
@@ -862,11 +917,67 @@ function Portal({ user, onLock }: { user: User; onLock: () => void }) {
         (x) => x.person === person && x.scope === p.scope && ['legal', 'returned'].includes(x.stage),
       )
     const path = 'powers/' + p.id + '/'
+    return (
+      <div className="actions">
+        {needsNew && (
+          <button className="primary" onClick={() => newMandate(undefined, p.scope)}>
+            Подать новую заявку
+          </button>
+        )}
+        {director && p.status === 'draft' && !blocked && (
+          <>
+            <button
+              onClick={() =>
+                confirm({
+                  title: 'Вернуть доверенность на доработку',
+                  help: name(p.person) + ' · ' + org.title + ' · ' + p.scope,
+                  path: path + 'reject',
+                  fields: [revisionNote],
+                  submit: 'Вернуть сотруднику',
+                  version: p.version,
+                })
+              }
+            >
+              Вернуть на доработку
+            </button>
+            <button
+              disabled={busy || !!signingIssue}
+              className="primary"
+              onClick={() => send(path + 'sign', {}, p.version)}
+            >
+              Подписать
+            </button>
+          </>
+        )}
+        {director && p.status === 'active' && (
+          <button
+            className="danger"
+            onClick={() =>
+              confirm({
+                title: 'Отозвать ' + p.id + '?',
+                submit: 'Подтвердить отзыв',
+                path: path + 'revoke',
+                fields: [],
+                version: p.version,
+                danger: true,
+                help: 'Подпись по этой доверенности заблокируется сразу. Для завершения отзыва нужно подтверждение ФНС.',
+              })
+            }
+          >
+            Отозвать
+          </button>
+        )}
+      </div>
+    )
+  }
+  function powerFull(p: Power) {
+    const blocked = d.employees.find((e) => e.id === p.person)?.active === false
     const request = d.mandates.find((m) => m.power === p.id)
     return (
       <div key={p.id} className="block">
         {powerDetails(p, request)}
         {blocked && <Badge>Заблокировано</Badge>}
+        {powerStepper(p.status)}
         {p.status === 'revoked' && p.person === person && (
           <p>
             Доверенность отозвана. Чтобы снова получить эти полномочия, подайте новую заявку. Юрист проверит
@@ -884,114 +995,131 @@ function Portal({ user, onLock }: { user: User; onLock: () => void }) {
             {signingIssue}
           </p>
         )}
-        <div className="actions">
-          {needsNew && (
-            <button className="primary" onClick={() => newMandate(undefined, p.scope)}>
-              Подать новую заявку
+        {powerActions(p, blocked)}
+      </div>
+    )
+  }
+  function power(p: Power) {
+    const blocked = d.employees.find((e) => e.id === p.person)?.active === false
+    const expanded = !!expandedPowers[p.id]
+    return (
+      <div key={p.id} className={'accordion-card' + (expanded ? ' is-open' : '')}>
+        <div className="accordion-head-wrap">
+          <button
+            type="button"
+            className="accordion-head"
+            aria-expanded={expanded}
+            onClick={() => setExpandedPowers((prev) => ({ ...prev, [p.id]: !prev[p.id] }))}
+          >
+            <div className="accordion-title">
+              <strong>{p.id}</strong>
+              <small>{name(p.person)}</small>
+            </div>
+            <div className="accordion-meta">
+              <Badge>{blocked ? 'Заблокировано' : state(p)}</Badge>
+              <span className="accordion-chevron" aria-hidden="true">
+                <I icon={faChevronDown} />
+              </span>
+            </div>
+          </button>
+          <div className="power-compact-actions">
+            <button type="button" onClick={() => setPowerModalId(p.id)}>
+              Подробнее
             </button>
-          )}
-          {director && p.status === 'draft' && !blocked && (
-            <>
-              <button
-                onClick={() =>
-                  confirm({
-                    title: 'Вернуть доверенность на доработку',
-                    help: name(p.person) + ' · ' + org.title + ' · ' + p.scope,
-                    path: path + 'reject',
-                    fields: [revisionNote],
-                    submit: 'Вернуть сотруднику',
-                    version: p.version,
-                  })
-                }
-              >
-                Вернуть на доработку
-              </button>
-              <button
-                disabled={busy || !!signingIssue}
-                className="primary"
-                onClick={() => send(path + 'sign', {}, p.version)}
-              >
-                Подписать
-              </button>
-            </>
-          )}
-          {director && p.status === 'active' && (
-            <button
-              className="danger"
-              onClick={() =>
-                confirm({
-                  title: 'Отозвать ' + p.id + '?',
-                  submit: 'Подтвердить отзыв',
-                  path: path + 'revoke',
-                  fields: [],
-                  version: p.version,
-                  danger: true,
-                  help: 'Подпись по этой доверенности заблокируется сразу. Для завершения отзыва нужно подтверждение ФНС.',
-                })
-              }
-            >
-              Отозвать
-            </button>
-          )}
+          </div>
         </div>
+        {expanded && (
+          <div className="accordion-body">
+            <div className="facts">
+              <div>
+                <small>Полномочия</small>
+                <b>{p.scope}</b>
+              </div>
+              <div>
+                <small>Действует по</small>
+                <b>{date(p.until_date)}</b>
+              </div>
+            </div>
+            <FnsStatus power={p} />
+            {director && p.status === 'draft' && signingIssue && (
+              <p className="alert" role="status">
+                {signingIssue}
+              </p>
+            )}
+            {powerActions(p, blocked)}
+          </div>
+        )}
       </div>
     )
   }
   function seal(s: Seal) {
     const blocked = !!s.person && !d.employees.find((e) => e.id === s.person)?.active
     const path = 'seals/' + s.id + '/'
+    const sealTitle = s.serial_no ? `${s.serial_no} · ${s.id}` : s.id
     return (
-      <Item key={s.id} title={s.id + ' · ' + s.label} text={name(s.person)}>
-        <Badge>{s.lost ? 'Утрата' : blocked ? 'Заблокировано' : s.person ? 'Выдана' : 'Свободна'}</Badge>
-        <button onClick={() => setStamp(s)}>Оттиск и акты</button>
-        {isHr &&
-          (s.person ? (
-            <>
-              <button
-                onClick={() =>
-                  confirm({
-                    title: 'Принять ' + s.id,
-                    submit: 'Зарегистрировать акт',
-                    path: path + 'receive',
-                    fields: [],
-                    help: 'Сверьте номер и оттиск. Подтвердите, что печать вернули в отдел кадров.',
-                  })
-                }
-              >
-                Принять
-              </button>
-              {!s.lost && (
+      <div key={s.id} className="seal-row">
+        <button type="button" className="seal-row-main" onClick={() => setStamp(s)}>
+          <strong>{sealTitle}</strong>
+          <small>
+            {[s.person ? 'У сотрудника: ' + name(s.person) : 'Свободна (в отделе кадров)', s.label]
+              .filter(Boolean)
+              .join(' · ')}
+          </small>
+        </button>
+        <div className="actions">
+          <Badge>{s.lost ? 'Утрата' : blocked ? 'Заблокировано' : s.person ? 'Выдана' : 'Свободна'}</Badge>
+          <button type="button" onClick={() => setStamp(s)}>
+            Оттиск и история
+          </button>
+          {isHr &&
+            (s.person ? (
+              <>
                 <button
-                  className="danger"
                   onClick={() =>
                     confirm({
-                      title: 'Зафиксировать утрату?',
-                      submit: 'Подтвердить',
-                      path: path + 'lost',
+                      title: 'Принять ' + sealTitle,
+                      submit: 'Зарегистрировать акт',
+                      path: path + 'receive',
                       fields: [],
-                      danger: true,
+                      help: 'Сверьте номер и оттиск. Подтвердите, что печать вернули в отдел кадров.',
                     })
                   }
                 >
-                  Утрата
+                  Принять
                 </button>
-              )}
-            </>
-          ) : (
-            <button
-              onClick={() =>
-                confirm({
-                  title: 'Выдать ' + s.id,
-                  submit: 'Выдать',
-                  path: path + 'assign',
-                  fields: [['person', 'Сотрудник', 'person']],
-                })
-              }
-            >
-              Выдать
-            </button>
-          ))}
-      </Item>
+                {!s.lost && (
+                  <button
+                    className="danger"
+                    onClick={() =>
+                      confirm({
+                        title: 'Зафиксировать утрату?',
+                        submit: 'Подтвердить',
+                        path: path + 'lost',
+                        fields: [],
+                        danger: true,
+                      })
+                    }
+                  >
+                    Утрата
+                  </button>
+                )}
+              </>
+            ) : (
+              <button
+                onClick={() =>
+                  confirm({
+                    title: 'Выдать ' + sealTitle,
+                    submit: 'Выдать',
+                    path: path + 'assign',
+                    fields: [['person', 'Сотрудник', 'person']],
+                  })
+                }
+              >
+                Выдать
+              </button>
+            ))}
+        </div>
+      </div>
     )
   }
   function card(e: Person) {
@@ -1038,22 +1166,43 @@ function Portal({ user, onLock }: { user: User; onLock: () => void }) {
             text={e.cert ? 'Сертификат действует по ' + date(e.cert) : 'Сертификат не внесён'}
           >
             <Badge>{expiry(e.cert)}</Badge>
-            {isHr && e.active && (
+          </Item>
+        </Panel>
+        {e.id === person && (
+          <Panel title="Контакты для уведомлений">
+            <div className="facts">
+              <div>
+                <small>Личная почта (email)</small>
+                <b>{d.myContact?.email || 'Не указана'}</b>
+              </div>
+              <div>
+                <small>Телефон</small>
+                <b>{d.myContact?.phone || 'Не указан'}</b>
+              </div>
+            </div>
+            <div className="actions">
+              {d.myContact?.verifiedAt && (
+                <Badge tone="ok">{'Подтверждено · ' + date(d.myContact.verifiedAt)}</Badge>
+              )}
               <button
                 onClick={() =>
                   confirm({
-                    title: 'Учесть сертификат',
-                    path: 'employees/' + e.id + '/certificate',
-                    fields: [until],
-                    submit: 'Сохранить',
+                    title: d.myContact?.email || d.myContact?.phone ? 'Изменить контакты' : 'Добавить контакты',
+                    help: 'Контакты используются для уведомлений о личной электронной подписи и изменениях статуса.',
+                    path: 'me/contact',
+                    submit: 'Сохранить контакты',
+                    fields: [
+                      ['email', 'Личная почта (email)', 'email', d.myContact?.email ?? ''],
+                      ['phone', 'Телефон', 'tel', d.myContact?.phone ?? ''],
+                    ],
                   })
                 }
               >
-                Учесть ЭП
+                {d.myContact?.email || d.myContact?.phone ? 'Изменить контакты' : 'Добавить контакты'}
               </button>
-            )}
-          </Item>
-        </Panel>
+            </div>
+          </Panel>
+        )}
         {e.active && d.cases.some((c) => c.person === e.id && c.correctionStatus === 'approved') && (
           <Panel title="Кадровая запись исправлена">
             <p>
@@ -1069,8 +1218,11 @@ function Portal({ user, onLock }: { user: User; onLock: () => void }) {
         )}
         {rights(e)}
         <Panel title="Машиночитаемые доверенности">
-          {d.powers.filter((p) => p.person === e.id).map(power)}
-          {!entry(e.id) && <Empty>Доверенностей нет</Empty>}
+          {d.powers.some((p) => p.person === e.id) ? (
+            <div className="accordion-list">{d.powers.filter((p) => p.person === e.id).map(power)}</div>
+          ) : (
+            <Empty>Доверенностей нет</Empty>
+          )}
         </Panel>
         {(seals(e.id).length > 0 || ['hr', 'security', 'audit'].includes(role)) && (
           <Panel title="Печати и штампы">
@@ -1208,44 +1360,10 @@ function Portal({ user, onLock }: { user: User; onLock: () => void }) {
     const path = 'mandates/' + m.id + '/'
     const body = { revision: m.revision }
     const power = d.powers.find((p) => p.id === m.power)
-    const index = (
-      {
-        legal: 0,
-        draft: 1,
-        registering: 2,
-        active: 3,
-        revoking: 2,
-        revoked: 3,
-      } as Record<string, number>
-    )[m.status]
     return (
       <div className="block" key={m.id}>
         {powerDetails(m, m)}
-        {index != null && (
-          <ol className="steps" aria-label="Статус прохождения заявки">
-            {['Юрист', 'Директор', 'ФНС'].map((step, i) => (
-              <Fragment key={step}>
-                {i > 0 && (
-                  <li className={'step-arrow' + (index >= i ? ' done' : '')} aria-hidden="true">
-                    →
-                  </li>
-                )}
-                <li
-                  className={
-                    'step-pill ' +
-                    (index > i ? 'done' : i === index ? 'current' : 'waiting')
-                  }
-                  aria-current={index === i ? 'step' : undefined}
-                >
-                  <span className="step-dot" aria-hidden="true">
-                    {index > i ? '✓' : i + 1}
-                  </span>
-                  {step}
-                </li>
-              </Fragment>
-            ))}
-          </ol>
-        )}
+        {powerStepper(m.status)}
         {power && <FnsStatus power={power} />}
         {legal && m.stage === 'legal' && m.person === person && (
           <p className="alert" role="status">
@@ -1398,7 +1516,7 @@ function Portal({ user, onLock }: { user: User; onLock: () => void }) {
               Отклонить
             </button>
             <button className="primary" disabled={busy} onClick={() => send(path, { approve: true })}>
-              {director || role === 'manager' ? 'Согласовать' : 'Выдать доступ'}
+              {role === 'manager' ? 'Согласовать' : 'Выдать доступ'}
             </button>
           </>
         )}
@@ -1421,7 +1539,6 @@ function Portal({ user, onLock }: { user: User; onLock: () => void }) {
       </Item>
     )
   }
-  const activeTasks = d.tasks.filter((t) => !t.closed)
   const tomsk = !!d.hasContract
   const accessOptions: Record<string, string> = {
     journal: 'Складской журнал · чтение',
@@ -1671,24 +1788,102 @@ function Portal({ user, onLock }: { user: User; onLock: () => void }) {
       case 'employees':
         return registry()
       case 'me':
-        return pickedPower ? <Panel>{power(pickedPower)}</Panel> : card(self)
-      case 'powers':
-        return pickedPower ? (
-          <Panel>{power(pickedPower)}</Panel>
-        ) : d.powers.length ? (
-          groupedByPerson(d.powers, power, (n) => `${n} МЧД`)
-        ) : (
-          <Panel>
-            <Empty>Доверенностей нет</Empty>
-          </Panel>
-        )
-      case 'seals':
+        return pickedPower ? <Panel>{powerFull(pickedPower)}</Panel> : card(self)
+      case 'powers': {
+        if (pickedPower) return <Panel>{powerFull(pickedPower)}</Panel>
+        const filtered = d.powers.filter((p) => matches(p.id, name(p.person), p.scope, state(p)))
         return (
-          <Panel>
-            {pickedSeal ? seal(pickedSeal) : d.seals.length ? d.seals.map(seal) : <Empty>Печатей нет</Empty>}
-          </Panel>
+          <>
+            <SearchBar
+              value={tabSearch}
+              onChange={setTabSearch}
+              placeholder="Поиск по номеру МЧД, ФИО, полномочиям…"
+              ariaLabel="Поиск доверенностей"
+            />
+            {filtered.length ? (
+              groupedByPerson(filtered, power, (n) => `${n} МЧД`)
+            ) : (
+              <Panel>
+                <Empty>{d.powers.length ? 'По запросу ничего не найдено' : 'Доверенностей нет'}</Empty>
+              </Panel>
+            )}
+          </>
         )
-      case 'mandates':
+      }
+      case 'seals': {
+        if (pickedSeal) return <Panel>{seal(pickedSeal)}</Panel>
+        const filtered = d.seals.filter((s) =>
+          matches(s.id, s.serial_no, s.seal_type, s.label, s.person ? name(s.person) : 'свободна'),
+        )
+        const groups = new Map<string, Seal[]>()
+        for (const s of filtered) {
+          const key = s.seal_type || s.label
+          const list = groups.get(key)
+          if (list) list.push(s)
+          else groups.set(key, [s])
+        }
+        return (
+          <>
+            <SearchBar
+              value={tabSearch}
+              onChange={setTabSearch}
+              placeholder="Поиск по типу, серийному номеру, ID печати или ФИО…"
+              ariaLabel="Поиск печатей и штампов"
+            />
+            {groups.size ? (
+              <div className="accordion-list">
+                {[...groups.entries()].map(([typeName, list]) => {
+                  const freeCount = list.filter((x) => !x.person && !x.lost).length
+                  const issuedCount = list.filter((x) => !!x.person && !x.lost).length
+                  const lostCount = list.filter((x) => x.lost).length
+                  const isOpen = !!tabSearch.trim() || !!expandedSealTypes[typeName]
+                  return (
+                    <div className={'accordion-card' + (isOpen ? ' is-open' : '')} key={typeName}>
+                      <button
+                        type="button"
+                        className="accordion-head"
+                        aria-expanded={isOpen}
+                        onClick={() =>
+                          setExpandedSealTypes((prev) => ({ ...prev, [typeName]: !prev[typeName] }))
+                        }
+                      >
+                        <div className="accordion-title">
+                          <strong>{typeName}</strong>
+                          <small>
+                            {[
+                              `${list.length} шт.`,
+                              `Свободно: ${freeCount}`,
+                              `Выдано: ${issuedCount}`,
+                              lostCount ? `Утрата: ${lostCount}` : null,
+                            ]
+                              .filter(Boolean)
+                              .join(' · ')}
+                          </small>
+                        </div>
+                        <div className="accordion-meta">
+                          <Badge tone={lostCount > 0 ? 'bad' : ''}>{`${list.length} шт.`}</Badge>
+                          <span className="accordion-chevron" aria-hidden="true">
+                            <I icon={faChevronDown} />
+                          </span>
+                        </div>
+                      </button>
+                      {isOpen && <div className="accordion-body">{list.map(seal)}</div>}
+                    </div>
+                  )
+                })}
+              </div>
+            ) : (
+              <Panel>
+                <Empty>{d.seals.length ? 'По запросу печатей не найдено' : 'Печатей нет'}</Empty>
+              </Panel>
+            )}
+          </>
+        )
+      }
+      case 'mandates': {
+        const filtered = mandates.filter((m) =>
+          matches(m.id, name(m.person), m.scope, m.reason, status[m.status]),
+        )
         return (
           <>
             {d.isLegalClientView && (
@@ -1699,21 +1894,34 @@ function Portal({ user, onLock }: { user: User; onLock: () => void }) {
                 </p>
               </Panel>
             )}
-            {mandates.length ? (
-              groupedByPerson(mandates, mandate, (n) => `${n} заяв.`)
+            <SearchBar
+              value={tabSearch}
+              onChange={setTabSearch}
+              placeholder="Поиск по номеру заявки, ФИО, полномочиям или основанию…"
+              ariaLabel="Поиск заявок на МЧД"
+            />
+            {filtered.length ? (
+              groupedByPerson(filtered, mandate, (n) => `${n} заяв.`)
             ) : (
               <Panel>
                 <Empty>
-                  {!['legal', 'director', 'hr', 'security', 'audit'].includes(role)
-                    ? 'Вы ещё не запрашивали доверенности'
-                    : 'Новых заявок нет'}
+                  {mandates.length
+                    ? 'По запросу ничего не найдено'
+                    : !['legal', 'director', 'hr', 'security', 'audit'].includes(role)
+                      ? 'Вы ещё не запрашивали доверенности'
+                      : 'Новых заявок нет'}
                 </Empty>
               </Panel>
             )}
             {role === 'legal' && <CounterpartyNotices org={org.id} csrf={user.csrf} role={role} />}
           </>
         )
-      case 'sign':
+      }
+      case 'sign': {
+        const queueFiltered = signingQueue.filter((p) => matches(p.id, name(p.person), p.scope, state(p)))
+        const confirmedFns = d.powers
+          .filter((p) => p.syncStatus === 'confirmed')
+          .filter((p) => matches(p.id, name(p.person), p.scope, state(p)))
         return (
           <>
             {d.summary && (
@@ -1736,81 +1944,131 @@ function Portal({ user, onLock }: { user: User; onLock: () => void }) {
                 </div>
               </div>
             )}
+            <SearchBar
+              value={tabSearch}
+              onChange={setTabSearch}
+              placeholder="Поиск по номеру МЧД, ФИО, полномочиям…"
+              ariaLabel="Поиск документов на подпись"
+            />
             <Panel title="Доверенности на обработку">
-              {signingQueue.length ? (
-                groupedByPerson(signingQueue, power, (n) => `${n} МЧД`)
+              {queueFiltered.length ? (
+                groupedByPerson(queueFiltered, power, (n) => `${n} МЧД`)
               ) : (
-                <Empty>Все документы обработаны</Empty>
+                <Empty>
+                  {signingQueue.length ? 'По запросу ничего не найдено' : 'Все документы обработаны'}
+                </Empty>
               )}
             </Panel>
             {d.powers.some((p) => p.syncStatus === 'confirmed') && (
               <Panel title="Ответы ФНС">
-                {groupedByPerson(
-                  d.powers.filter((p) => p.syncStatus === 'confirmed'),
-                  power,
-                  (n) => `${n} ответ.`,
+                {confirmedFns.length ? (
+                  groupedByPerson(confirmedFns, power, (n) => `${n} ответ.`)
+                ) : (
+                  <Empty>По запросу ответов ФНС не найдено</Empty>
                 )}
               </Panel>
             )}
           </>
         )
-      case 'tasks': {
-        const queue = d.tasks.filter((t) => (director ? t.kind === 'revoke' : t.kind === 'receive'))
-        return <Panel>{queue.length ? tasks(queue) : <Empty>Задач по увольнениям нет</Empty>}</Panel>
       }
-      case 'cases':
+      case 'cases': {
+        const filteredCases = d.cases.filter((c) => {
+          const emp = d.employees.find((e) => e.id === c.person)
+          return matches(c.id, c.order, c.reason, emp?.name, emp?.number, emp?.job)
+        })
         return (
           <>
             {isHr && <Notify key={org.id} org={org.id} confirm={confirm} />}
-            {d.cases.length ? (
-              d.cases.map((c) => <Panel key={c.id}>{dismissal(c)}</Panel>)
+            <SearchBar
+              value={tabSearch}
+              onChange={setTabSearch}
+              placeholder="Поиск по ФИО, табельному номеру, № приказа…"
+              ariaLabel="Поиск увольнений"
+            />
+            {filteredCases.length ? (
+              <div className="accordion-list">{filteredCases.map(dismissal)}</div>
             ) : (
               <Panel>
-                <Empty>Нет приказов об увольнении</Empty>
+                <Empty>{d.cases.length ? 'По запросу приказов не найдено' : 'Нет приказов об увольнении'}</Empty>
               </Panel>
             )}
           </>
         )
-      case 'access':
-        return (
-          <Panel>{d.requests.length ? d.requests.map(decisions) : <Empty>Заявок на доступ нет</Empty>}</Panel>
+      }
+      case 'access': {
+        const filtered = d.requests.filter((r) =>
+          matches(
+            r.id,
+            name(r.person),
+            r.reason,
+            r.comment,
+            r.resource === 'contract' ? 'Договоры поставки' : 'Складской журнал',
+          ),
         )
+        return (
+          <>
+            <SearchBar
+              value={tabSearch}
+              onChange={setTabSearch}
+              placeholder="Поиск по ФИО, ресурсу, основанию…"
+              ariaLabel="Поиск заявок на доступ"
+            />
+            <Panel>
+              {filtered.length ? (
+                filtered.map(decisions)
+              ) : (
+                <Empty>{d.requests.length ? 'По запросу ничего не найдено' : 'Заявок на доступ нет'}</Empty>
+              )}
+            </Panel>
+          </>
+        )
+      }
       case 'office':
         return office(self)
       case 'shipment':
         return shipment()
-      case 'tickets':
+      case 'tickets': {
+        const filtered = d.tickets.filter((t) => matches(t.id, t.subject, t.kind, t.result, name(t.person)))
         return (
-          <Panel>
-            {d.tickets.length ? (
-              d.tickets.map((t) => (
-                <Item
-                  key={t.id}
-                  title={t.subject}
-                  text={[name(t.person), t.kind, t.result].filter(Boolean).join(' · ')}
-                >
-                  <Badge>{t.result ? 'Закрыта' : 'Ожидает ответа'}</Badge>
-                  {support && !t.result && (
-                    <button
-                      onClick={() =>
-                        confirm({
-                          title: 'Ответить сотруднику',
-                          path: 'tickets/' + t.id + '/resolve',
-                          fields: [['result', 'Решение', 'textarea']],
-                          submit: 'Отправить и закрыть',
-                        })
-                      }
-                    >
-                      Ответить
-                    </button>
-                  )}
-                </Item>
-              ))
-            ) : (
-              <Empty>Нет обращений</Empty>
-            )}
-          </Panel>
+          <>
+            <SearchBar
+              value={tabSearch}
+              onChange={setTabSearch}
+              placeholder="Поиск по теме, тексту обращения, ФИО…"
+              ariaLabel="Поиск обращений"
+            />
+            <Panel>
+              {filtered.length ? (
+                filtered.map((t) => (
+                  <Item
+                    key={t.id}
+                    title={t.subject}
+                    text={[name(t.person), t.kind, t.result].filter(Boolean).join(' · ')}
+                  >
+                    <Badge>{t.result ? 'Закрыта' : 'Ожидает ответа'}</Badge>
+                    {support && !t.result && (
+                      <button
+                        onClick={() =>
+                          confirm({
+                            title: 'Ответить сотруднику',
+                            path: 'tickets/' + t.id + '/resolve',
+                            fields: [['result', 'Решение', 'textarea']],
+                            submit: 'Отправить и закрыть',
+                          })
+                        }
+                      >
+                        Ответить
+                      </button>
+                    )}
+                  </Item>
+                ))
+              ) : (
+                <Empty>{d.tickets.length ? 'По запросу ничего не найдено' : 'Нет обращений'}</Empty>
+              )}
+            </Panel>
+          </>
         )
+      }
       case 'equipment':
         return (
           <Panel>
@@ -1843,7 +2101,8 @@ function Portal({ user, onLock }: { user: User; onLock: () => void }) {
         return security || role === 'audit' ? (
           <Audit key={org.id + '-' + user.login + '-' + role} org={org.id} />
         ) : null
-      case 'devices':
+      case 'devices': {
+        const filteredDevices = d.devices.filter((v) => matches(v.name, v.profile, v.ip))
         return (
           <>
             {(security || role === 'sysadmin') && <VpnInvites org={org.id} csrf={user.csrf} />}
@@ -1871,49 +2130,125 @@ function Portal({ user, onLock }: { user: User; onLock: () => void }) {
                 ))}
               </Panel>
             )}
+            <SearchBar
+              value={tabSearch}
+              onChange={setTabSearch}
+              placeholder="Поиск по ФИО, профилю VPN или IP…"
+              ariaLabel="Поиск устройств и VPN"
+            />
             <Panel title="Профили VPN">
-              {d.devices.map((v) => (
-                <Item key={v.profile} title={v.name} text={v.profile + ' · ' + v.ip}>
-                  <Badge>
-                    {v.stale
-                      ? 'Ожидает ответа'
-                      : v.revoked
-                        ? v.connected
-                          ? 'Ожидает отключения'
-                          : 'Отключён'
-                        : v.connected
-                          ? 'Разрешён'
-                          : 'Ожидает подключения'}
-                  </Badge>
-                  {!v.revoked && v.profile !== user.login && (v.manageable ?? security) && (
-                    <button
-                      className="danger"
-                      onClick={() =>
-                        confirm({
-                          title: 'Отключить устройство?',
-                          path: 'devices/' + v.profile + '/revoke',
-                          submit: 'Отозвать ключ',
-                          fields: [],
-                          danger: true,
-                          help: v.name + ' · ' + v.profile + '. Остальные устройства сохранят доступ.',
-                        })
-                      }
-                    >
-                      Отозвать ключ
-                    </button>
-                  )}
-                </Item>
-              ))}
+              {filteredDevices.length ? (
+                filteredDevices.map((v) => (
+                  <Item key={v.profile} title={v.name} text={v.profile + ' · ' + v.ip}>
+                    <Badge>
+                      {v.stale
+                        ? 'Ожидает ответа'
+                        : v.revoked
+                          ? v.connected
+                            ? 'Ожидает отключения'
+                            : 'Отключён'
+                          : v.connected
+                            ? 'Разрешён'
+                            : 'Ожидает подключения'}
+                    </Badge>
+                    {!v.revoked && v.profile !== user.login && (v.manageable ?? security) && (
+                      <button
+                        className="danger"
+                        onClick={() =>
+                          confirm({
+                            title: 'Отключить устройство?',
+                            path: 'devices/' + v.profile + '/revoke',
+                            submit: 'Отозвать ключ',
+                            fields: [],
+                            danger: true,
+                            help: v.name + ' · ' + v.profile + '. Остальные устройства сохранят доступ.',
+                          })
+                        }
+                      >
+                        Отозвать ключ
+                      </button>
+                    )}
+                  </Item>
+                ))
+              ) : (
+                <Empty>По запросу профилей VPN не найдено</Empty>
+              )}
             </Panel>
           </>
         )
+      }
       case 'control': {
-        const alerts = d.devices.filter((v) => v.stale || (v.revoked && v.connected))
-        const expiring = d.employees.filter((e) => e.active && e.cert && e.cert <= after(30))
-        const lost = d.seals.filter((s) => s.lost)
-        const powers = d.powers.filter((p) => p.status === 'active' && p.until_date <= after(30))
-        const pending = d.requests.filter((r) => r.status === 'security' && r.until_date >= after(0))
-        const corrections = d.cases.filter((c) => c.correctionStatus === 'pending')
+        const alerts = d.devices.filter(
+          (v) => (v.stale || (v.revoked && v.connected)) && matches(v.name, v.profile, v.ip),
+        )
+        const expiring = d.employees.filter(
+          (e) => e.active && e.cert && e.cert <= after(30) && matches(e.name, e.number, e.dept),
+        )
+        const lost = d.seals.filter(
+          (s) => s.lost && matches(s.id, s.serial_no, s.label, name(s.person)),
+        )
+        const powers = d.powers.filter(
+          (p) => p.status === 'active' && p.until_date <= after(30) && matches(p.id, name(p.person), p.scope),
+        )
+        const pending = d.requests.filter(
+          (r) =>
+            r.status === 'security' &&
+            r.until_date >= after(0) &&
+            matches(r.id, name(r.person), r.reason),
+        )
+        const corrections = d.cases.filter((c) => {
+          const emp = d.employees.find((e) => e.id === c.person)
+          return (
+            c.correctionStatus === 'pending' &&
+            matches(c.id, c.order, emp?.name, emp?.number, c.correctionNo)
+          )
+        })
+        const matchedTaskIds = new Set<string>()
+        const caseBlocks = d.cases
+          .filter((c) => !c.cancelled)
+          .map((c) => {
+            const emp = d.employees.find((e) => e.id === c.person)
+            const cTasks = d.tasks.filter(
+              (t) => t.case_id === c.id || (!t.case_id && t.person === c.person),
+            )
+            for (const t of cTasks) matchedTaskIds.add(t.id)
+            const openCount = cTasks.filter((t) => !t.closed).length
+            const isConfirmed = !!c.securityConfirmedAt
+            const statusKey: 'pending' | 'ready' | 'confirmed' = isConfirmed
+              ? 'confirmed'
+              : openCount > 0 || c.pending
+                ? 'pending'
+                : 'ready'
+            const orderNum = statusKey === 'pending' ? 0 : statusKey === 'ready' ? 1 : 2
+            const badgeText = isConfirmed
+              ? 'Подтверждено'
+              : statusKey === 'ready'
+                ? 'Выполнено — ждёт подтверждения'
+                : 'Ожидает выполнения'
+            return { c, emp, cTasks, openCount, statusKey, orderNum, badgeText }
+          })
+          .sort((a, b) => a.orderNum - b.orderNum)
+        const orphanTasks = d.tasks.filter(
+          (t) => !matchedTaskIds.has(t.id) && matches(t.id, t.object, name(t.person)),
+        )
+        const counts = {
+          all: caseBlocks.length,
+          pending: caseBlocks.filter((x) => x.statusKey === 'pending').length,
+          ready: caseBlocks.filter((x) => x.statusKey === 'ready').length,
+          confirmed: caseBlocks.filter((x) => x.statusKey === 'confirmed').length,
+        }
+        const visibleCaseBlocks = caseBlocks.filter((b) => {
+          if (taskFilter !== 'all' && b.statusKey !== taskFilter) return false
+          return matches(
+            b.c.id,
+            b.c.order,
+            b.emp?.name,
+            b.emp?.number,
+            b.emp?.job,
+            ...b.cTasks.map((t) => t.object),
+          )
+        })
+        const fnsPowersFiltered = d.powers.filter((p) => matches(p.id, name(p.person), p.scope, state(p)))
         return (
           <>
             {d.summary && (
@@ -1944,16 +2279,22 @@ function Portal({ user, onLock }: { user: User; onLock: () => void }) {
                 </div>
               </div>
             )}
+            <SearchBar
+              value={tabSearch}
+              onChange={setTabSearch}
+              placeholder="Поиск по ФИО, номеру МЧД, приказу, печати или VPN…"
+              ariaLabel="Поиск в контроле ИБ"
+            />
             <FnsPanel
               mode={d.fnsMode}
               busy={busy}
               change={(mode) => send('fns', { mode })}
-              powers={d.powers}
+              powers={fnsPowersFiltered}
               name={name}
-              open={(id) => go('powers', id)}
+              open={(id) => setPowerModalId(id)}
             />
             <Panel title="Требуют решения">
-              {corrections.map(dismissal)}
+              {corrections.length > 0 && <div className="accordion-list">{corrections.map(dismissal)}</div>}
               {pending.map(decisions)}
               {alerts.map((a) => (
                 <Item
@@ -1965,8 +2306,8 @@ function Portal({ user, onLock }: { user: User; onLock: () => void }) {
                 </Item>
               ))}
               {lost.map((s) => (
-                <Item key={s.id} title={'Утрачена печать ' + s.id} text={name(s.person)}>
-                  <button onClick={() => go('seals', s.id)}>Открыть</button>
+                <Item key={s.id} title={'Утрачена печать ' + (s.serial_no || s.id)} text={name(s.person)}>
+                  <button onClick={() => setStamp(s)}>Открыть</button>
                 </Item>
               ))}
               {!alerts.length && !pending.length && !lost.length && !corrections.length && (
@@ -1974,7 +2315,140 @@ function Portal({ user, onLock }: { user: User; onLock: () => void }) {
               )}
             </Panel>
             <Panel title="Задачи при увольнении">
-              {activeTasks.length ? tasks(activeTasks) : <Empty>Все задачи закрыты</Empty>}
+              <div className="filter-pills" role="group" aria-label="Фильтр задач по статусу">
+                {(
+                  [
+                    ['all', `Все · ${counts.all}`],
+                    ['pending', `В работе · ${counts.pending}`],
+                    ['ready', `Ждут подтверждения · ${counts.ready}`],
+                    ['confirmed', `Подтверждённые · ${counts.confirmed}`],
+                  ] as const
+                ).map(([key, label]) => (
+                  <button
+                    key={key}
+                    type="button"
+                    aria-pressed={taskFilter === key}
+                    onClick={() => setTaskFilter(key)}
+                  >
+                    {label}
+                  </button>
+                ))}
+              </div>
+              {visibleCaseBlocks.length > 0 || orphanTasks.length > 0 ? (
+                <div className="accordion-list">
+                  {visibleCaseBlocks.map(({ c, emp, cTasks, openCount, statusKey, badgeText }) => {
+                    const isOpen = !!expandedCases[c.id] || !!tabSearch.trim()
+                    const doneCount = cTasks.length - openCount
+                    return (
+                      <div
+                        key={c.id}
+                        className={
+                          'accordion-card' +
+                          (isOpen ? ' is-open' : '') +
+                          (statusKey === 'confirmed'
+                            ? ' tone-confirmed'
+                            : statusKey === 'ready'
+                              ? ' tone-ready'
+                              : '')
+                        }
+                      >
+                        <button
+                          type="button"
+                          className="accordion-head"
+                          aria-expanded={isOpen}
+                          onClick={() => setExpandedCases((prev) => ({ ...prev, [c.id]: !prev[c.id] }))}
+                        >
+                          <div className="accordion-title">
+                            <strong>{emp?.name ?? name(c.person)}</strong>
+                            <small>
+                              {[
+                                emp?.number,
+                                emp?.job,
+                                'Приказ ' + c.order,
+                                cTasks.length ? `Задачи: ${doneCount}/${cTasks.length}` : 'Без подзадач',
+                              ]
+                                .filter(Boolean)
+                                .join(' · ')}
+                            </small>
+                          </div>
+                          <div className="accordion-meta">
+                            <Badge
+                              tone={
+                                statusKey === 'confirmed'
+                                  ? 'ok'
+                                  : statusKey === 'ready'
+                                    ? 'warn'
+                                    : ''
+                              }
+                            >
+                              {badgeText}
+                            </Badge>
+                            <span className="accordion-chevron" aria-hidden="true">
+                              <I icon={faChevronDown} />
+                            </span>
+                          </div>
+                        </button>
+                        {isOpen && (
+                          <div className="accordion-body">
+                            {cTasks.length ? (
+                              <div className="detail-section">{tasks(cTasks)}</div>
+                            ) : (
+                              <small>Все подзадачи по приказу отсутствуют или закрыты.</small>
+                            )}
+                            {c.securityConfirmedAt && (
+                              <div className="status-banner ok">
+                                Подтверждено · {time(c.securityConfirmedAt)}
+                                {c.securityConfirmedBy ? ' · ' + c.securityConfirmedBy : ''}
+                              </div>
+                            )}
+                          </div>
+                        )}
+                        {statusKey === 'ready' && (
+                          <div className="accordion-footer">
+                            <small>Все задачи закрыты — требуется подтверждение службы ИБ.</small>
+                            <button
+                              type="button"
+                              className="primary"
+                              disabled={busy}
+                              onClick={() => void send('cases/' + c.id + '/confirm-security', {})}
+                            >
+                              Подтвердить выполнение
+                            </button>
+                          </div>
+                        )}
+                        {!isOpen && statusKey === 'confirmed' && c.securityConfirmedAt && (
+                          <div className="accordion-footer">
+                            <small>
+                              Подтверждено · {time(c.securityConfirmedAt)}
+                              {c.securityConfirmedBy ? ' · ' + c.securityConfirmedBy : ''}
+                            </small>
+                          </div>
+                        )}
+                      </div>
+                    )
+                  })}
+                  {orphanTasks.length > 0 && taskFilter !== 'confirmed' && (
+                    <div className="accordion-card is-open">
+                      <div className="accordion-head">
+                        <div className="accordion-title">
+                          <strong>Прочие задачи (без привязки к приказу)</strong>
+                          <small>{`Задач: ${orphanTasks.length}`}</small>
+                        </div>
+                        <Badge tone="warn">Ожидает проверки</Badge>
+                      </div>
+                      <div className="accordion-body">
+                        <div className="detail-section">{tasks(orphanTasks)}</div>
+                      </div>
+                    </div>
+                  )}
+                </div>
+              ) : (
+                <Empty>
+                  {caseBlocks.length
+                    ? 'Нет задач, подходящих под выбранный фильтр'
+                    : 'Все задачи при увольнении закрыты'}
+                </Empty>
+              )}
             </Panel>
             <Panel title="Контроль сроков">
               {expiring.map((e) => (
@@ -1993,7 +2467,7 @@ function Portal({ user, onLock }: { user: User; onLock: () => void }) {
               {powers.map((p) => (
                 <Item key={p.id} title={name(p.person)} text={p.id + ' · по ' + date(p.until_date)}>
                   <Badge>{state(p)}</Badge>
-                  <button onClick={() => go('powers', p.id)}>МЧД</button>
+                  <button onClick={() => setPowerModalId(p.id)}>Подробнее</button>
                 </Item>
               ))}
               {!expiring.length && !powers.length && <Empty>В ближайшие 30 дней сроки не истекают</Empty>}
@@ -2026,7 +2500,7 @@ function Portal({ user, onLock }: { user: User; onLock: () => void }) {
       return (
         <button className="primary" onClick={() => newMandate()}>
           <I icon={faPlus} />
-          {director ? 'Оформить заявку на МЧД' : 'Подать заявку'}
+          {director || isHr ? 'Оформить заявку на МЧД' : 'Подать заявку'}
         </button>
       )
     if (tab === 'access' && (nav.includes('me') || role === 'manager'))
@@ -2121,7 +2595,10 @@ function Portal({ user, onLock }: { user: User; onLock: () => void }) {
             <option disabled value="">
               Выберите сотрудника
             </option>
-            {d.people.map((e) => (
+            {(form?.path === 'mandates' && director
+              ? d.people.filter((e) => e.id !== person)
+              : d.people
+            ).map((e) => (
               <option key={e.id} value={e.id}>
                 {e.name} · {e.dept}
               </option>
@@ -2385,16 +2862,45 @@ function Portal({ user, onLock }: { user: User; onLock: () => void }) {
         </Modal>
       )}
       {stamp && (
-        <Modal title={'Оттиск ' + stamp.id} close={() => setStamp(undefined)}>
-          <div className="stamp" role="img" aria-label={'Учебный оттиск ' + stamp.id}>
-            <b>{org.title}</b>
-            <span>{stamp.id}</span>
-            <small>{stamp.label}</small>
+        <Modal
+          title={'Печать ' + (stamp.serial_no || stamp.id)}
+          close={() => setStamp(undefined)}
+        >
+          <div className="detail-dialog-section">
+            <div className="stamp" role="img" aria-label={'Учебный оттиск ' + (stamp.serial_no || stamp.id)}>
+              <b>{org.title}</b>
+              <span>{stamp.serial_no || stamp.id}</span>
+              <small>{stamp.seal_type || stamp.label}</small>
+            </div>
+            <div className="facts">
+              <div>
+                <small>Тип печати</small>
+                <b>{stamp.seal_type || stamp.label}</b>
+              </div>
+              <div>
+                <small>Серийный номер</small>
+                <b>{stamp.serial_no || stamp.id}</b>
+              </div>
+              <div>
+                <small>Идентификатор</small>
+                <b>{stamp.id}</b>
+              </div>
+              <div>
+                <small>Держатель</small>
+                <b>{stamp.person ? name(stamp.person) : 'Свободна (отдел кадров)'}</b>
+              </div>
+              <div>
+                <small>Статус</small>
+                <Badge>{stamp.lost ? 'Утрата' : stamp.person ? 'Выдана' : 'Свободна'}</Badge>
+              </div>
+            </div>
+            <small>Учебный образец · {org.city}</small>
           </div>
-          <small>Учебный образец · {org.city}</small>
-          <Panel title="Акты передачи">
+          <Panel title="История выдач, возвратов и актов">
             {d.acts
               .filter((a) => a.seal === stamp.id)
+              .slice()
+              .sort((a, b) => Date.parse(b.created) - Date.parse(a.created))
               .map((a) => (
                 <Item
                   key={a.id}
@@ -2402,10 +2908,30 @@ function Portal({ user, onLock }: { user: User; onLock: () => void }) {
                   text={time(a.created) + ' · Акт ' + a.id.slice(0, 8)}
                 />
               ))}
-            {!d.acts.some((a) => a.seal === stamp.id) && <Empty>Нет актов</Empty>}
+            {!d.acts.some((a) => a.seal === stamp.id) && <Empty>Нет актов по этой печати</Empty>}
           </Panel>
         </Modal>
       )}
+      {powerModalId &&
+        (() => {
+          const modalPower = d.powers.find((p) => p.id === powerModalId)
+          if (!modalPower) return null
+          return (
+            <Modal title={'Доверенность ' + modalPower.id} close={() => setPowerModalId(undefined)}>
+              <div className="tools bar modal-crumbs">
+                <nav aria-label="Путь" className="crumbs">
+                  <span>{org.title}</span>
+                  <I icon={faChevronRight} />
+                  <span>Доверенности</span>
+                  <I icon={faChevronRight} />
+                  <span aria-current="page">{modalPower.id}</span>
+                </nav>
+              </div>
+              {!form && warning}
+              <Panel>{powerFull(modalPower)}</Panel>
+            </Modal>
+          )
+        })()}
       {report && (
         <Modal title="Отчёт информационной безопасности" close={() => setReport(undefined)}>
           <div className="stack">

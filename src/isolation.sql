@@ -11,7 +11,8 @@ GRANT SELECT, UPDATE ON device, org, shipment TO portal_web;
 GRANT SELECT ON org_owner, legal_client_link TO portal_web;
 GRANT SELECT, INSERT, UPDATE, DELETE ON session, challenge TO portal_web;
 GRANT SELECT, INSERT ON commands TO portal_web;
-GRANT SELECT ON notice_contact, employee_supervisor, elma_rights TO portal_web;
+GRANT SELECT ON employee_supervisor, elma_rights TO portal_web;
+GRANT SELECT, INSERT, UPDATE ON public.notice_contact TO portal_web;
 GRANT SELECT, INSERT, UPDATE ON task, operation, fns_incident TO portal_web;
 ALTER VIEW elma_rights SET (security_invoker=true);
 ALTER VIEW employee_supervisor SET (security_invoker=true);
@@ -33,6 +34,7 @@ BEGIN
     END LOOP;
 END $$;
 GRANT DELETE ON work_file, work_reader TO portal_web;
+GRANT DELETE ON public.department TO portal_web;
 
 -- One-time VPN invite table stays tenant-isolated under RLS.
 GRANT SELECT, INSERT, UPDATE ON public.vpn_invite TO portal_web;

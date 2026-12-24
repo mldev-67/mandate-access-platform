@@ -126,6 +126,7 @@ async fn legal_client_view(db: &mut PgConnection, u: &User) -> Result<V> {
         "people": holders,
         "shipment": {"stage": 0, "stock": 0, "received": null, "act": null},
         "offices": [],
+        "myContact": null,
         "self": u.person
     }))
 }
@@ -480,9 +481,13 @@ async fn view(db: &mut PgConnection, u: &User) -> Result<V> {
         "select to_jsonb(a) from act a where org=$1 and ($3 or person=$2) order by created desc",
     )
     .await?;
-    let requests=many(db,u,"SELECT to_jsonb(r) FROM request r WHERE r.org=$1 AND ($3 OR r.person=$2
+    let requests = if u.role == "director" {
+        vec![]
+    } else {
+        many(db,u,"SELECT to_jsonb(r) FROM request r WHERE r.org=$1 AND ($3 OR r.person=$2
          OR EXISTS(SELECT FROM employee_supervisor s WHERE s.org=r.org AND s.person=r.person AND s.supervisor=$2))
-         ORDER BY r.created DESC").await?;
+         ORDER BY r.created DESC").await?
+    };
     let tasks=many(db,u,"select to_jsonb(t) from task t where org=$1 and ($3 or person=$2) order by closed nulls first").await?;
     let cases=scalar::<_,V>(
         "SELECT to_jsonb(c) || jsonb_build_object(
@@ -500,7 +505,9 @@ async fn view(db: &mut PgConnection, u: &User) -> Result<V> {
             'counterpartyCriticalPending',(SELECT count(*) FROM counterparty_notice cn JOIN counterparty cp ON cp.id=cn.counterparty_id WHERE cn.org=c.org AND cn.case_id=c.id AND cn.status='pending' AND cp.criticality='high'),
             'counterpartyLastAt',(SELECT max(cn.notified_at) FROM counterparty_notice cn WHERE cn.org=c.org AND cn.case_id=c.id),
             'rpaTaskId',(SELECT t.id FROM task t WHERE t.org=c.org AND t.case_id=c.id AND t.kind='revoke_automation' LIMIT 1),
-            'rpaDone',(SELECT t.closed IS NOT NULL FROM task t WHERE t.org=c.org AND t.case_id=c.id AND t.kind='revoke_automation' LIMIT 1))
+            'rpaDone',(SELECT t.closed IS NOT NULL FROM task t WHERE t.org=c.org AND t.case_id=c.id AND t.kind='revoke_automation' LIMIT 1),
+            'securityConfirmedAt',c.security_confirmed_at,
+            'securityConfirmedBy',c.security_confirmed_by)
          FROM dismissal c LEFT JOIN LATERAL (
             SELECT * FROM correction WHERE case_id=c.id ORDER BY id DESC LIMIT 1
          ) r ON true WHERE c.org=$1 AND ($3 OR c.person=$2) ORDER BY c.created DESC"
@@ -613,6 +620,13 @@ async fn view(db: &mut PgConnection, u: &User) -> Result<V> {
     .bind(&u.org)
     .fetch_one(&mut *db)
     .await?;
+    let my_contact: Option<V> = scalar(
+        "SELECT jsonb_build_object('email', mailbox, 'phone', phone, 'verifiedAt', verified_at)
+         FROM notice_contact WHERE person=$1 AND disabled_at IS NULL",
+    )
+    .bind(&u.person)
+    .fetch_optional(&mut *db)
+    .await?;
     Ok(json!({
         "isLegalClientView": false,
         "isLargeOrg": is_large,
@@ -640,6 +654,7 @@ async fn view(db: &mut PgConnection, u: &User) -> Result<V> {
         "people":people,
         "shipment":shipment,
         "offices":offices,
+        "myContact":my_contact,
         "self":u.person
     }))
 }

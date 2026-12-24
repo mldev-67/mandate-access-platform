@@ -102,10 +102,18 @@ export type Mandate = {
   counsel_dept?: string | null
   exclusions?: string | null
 }
-export type Seal = { id: string; person: string | null; label: string; lost: boolean }
+export type Seal = {
+  id: string
+  person: string | null
+  label: string
+  lost: boolean
+  seal_type?: string | null
+  serial_no?: string | null
+}
 export type Unit = { id: string; name: string; parent: string | null; manager: string | null; employeeCount?: number }
 export type Data = {
   isLegalClientView?: boolean
+  myContact?: { email: string | null; phone: string | null; verifiedAt?: string | null } | null
   legalClient?: { homeOrg: string; dept: string | null; basis: string | null }
   isLargeOrg?: boolean
   employeeTotal?: number
@@ -288,4 +296,6 @@ export type Dismissal = {
   counterpartyLastAt?: string | null
   rpaTaskId?: string | null
   rpaDone?: boolean | null
+  securityConfirmedAt?: string | null
+  securityConfirmedBy?: string | null
 }

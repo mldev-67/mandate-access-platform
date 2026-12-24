@@ -132,7 +132,7 @@ BEGIN
             'demo-req-pl-dir', v_pl, 'ПЛ-0956',
             'Выгрузка актов сверки в ЭДО',
             'Закрытие квартальных актов площадки СФО.',
-            current_date + 60, 'director', 'pl_melnikova', NULL, NULL, 'Согласовано руководителем', now() - interval '1 day'
+            current_date + 60, 'security', 'pl_melnikova', NULL, NULL, 'Согласовано руководителем', now() - interval '1 day'
         ),
         (
             'demo-req-pl-sec', v_pl, 'ПЛ-0006',
@@ -148,11 +148,34 @@ BEGIN
         )
     ON CONFLICT (id) DO NOTHING;
 
-    -- 5. Seals in Polaris (one free, one assigned to ПЛ-0954, one free at SFD).
-    INSERT INTO seal(id, org, label, person, lost)
+    -- 5. Seals in Polaris: 3 seal types x 3 serial copies = 9 seals (preserving existing person assignments).
+    INSERT INTO seal(id, org, seal_type, serial_no, label, person, lost)
     VALUES
-        ('ПЧ-ПЛ-02', v_pl, 'Печать для актов · Площадка СФО', 'ПЛ-0954', false),
-        ('ПЧ-ПЛ-03', v_pl, 'Печать отдела закупок', NULL, false)
+        ('ПЧ-ПЛ-01', v_pl, 'Основная гербовая печать', '№ 01', 'Основная гербовая печать · № 01', NULL, false),
+        ('ПЧ-ПЛ-04', v_pl, 'Основная гербовая печать', '№ 02', 'Основная гербовая печать · № 02', 'ПЛ-0001', false),
+        ('ПЧ-ПЛ-05', v_pl, 'Основная гербовая печать', '№ 03', 'Основная гербовая печать · № 03', NULL, false),
+        ('ПЧ-ПЛ-02', v_pl, 'Печать для актов · Площадка СФО', '№ 01', 'Печать для актов · Площадка СФО · № 01', 'ПЛ-0954', false),
+        ('ПЧ-ПЛ-06', v_pl, 'Печать для актов · Площадка СФО', '№ 02', 'Печать для актов · Площадка СФО · № 02', 'ПЛ-0955', false),
+        ('ПЧ-ПЛ-07', v_pl, 'Печать для актов · Площадка СФО', '№ 03', 'Печать для актов · Площадка СФО · № 03', NULL, false),
+        ('ПЧ-ПЛ-03', v_pl, 'Печать отдела закупок', '№ 01', 'Печать отдела закупок · № 01', NULL, false),
+        ('ПЧ-ПЛ-08', v_pl, 'Печать отдела закупок', '№ 02', 'Печать отдела закупок · № 02', 'ПЛ-0956', false),
+        ('ПЧ-ПЛ-09', v_pl, 'Печать отдела закупок', '№ 03', 'Печать отдела закупок · № 03', NULL, false)
+    ON CONFLICT (id) DO UPDATE SET
+        seal_type = EXCLUDED.seal_type,
+        serial_no = EXCLUDED.serial_no,
+        label = EXCLUDED.label;
+
+    -- Sample seal handover/return acts so clicking a seal immediately shows history.
+    INSERT INTO act(id, org, seal, person, kind, actor, created)
+    VALUES
+        ('demo-act-pl-01', v_pl, 'ПЧ-ПЛ-01', 'ПЛ-0001', 'Выдача', 'pl_hr', now() - interval '60 days'),
+        ('demo-act-pl-02', v_pl, 'ПЧ-ПЛ-01', 'ПЛ-0001', 'Возврат', 'pl_hr', now() - interval '15 days'),
+        ('demo-act-pl-03', v_pl, 'ПЧ-ПЛ-04', 'ПЛ-0001', 'Выдача', 'pl_hr', now() - interval '15 days'),
+        ('demo-act-pl-04', v_pl, 'ПЧ-ПЛ-02', 'ПЛ-0954', 'Выдача', 'pl_hr', now() - interval '30 days'),
+        ('demo-act-pl-05', v_pl, 'ПЧ-ПЛ-06', 'ПЛ-0955', 'Выдача', 'pl_hr', now() - interval '10 days'),
+        ('demo-act-pl-06', v_pl, 'ПЧ-ПЛ-03', 'ПЛ-0956', 'Выдача', 'pl_hr', now() - interval '20 days'),
+        ('demo-act-pl-07', v_pl, 'ПЧ-ПЛ-03', 'ПЛ-0956', 'Возврат', 'pl_hr', now() - interval '5 days'),
+        ('demo-act-pl-08', v_pl, 'ПЧ-ПЛ-08', 'ПЛ-0956', 'Выдача', 'pl_hr', now() - interval '5 days')
     ON CONFLICT (id) DO NOTHING;
 
     -- 6. One suspended employee (maternity/leave) to demonstrate filter + badge + card.
