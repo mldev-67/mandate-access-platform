@@ -700,6 +700,10 @@ pub async fn get_personal_card_scan(
             ("content-disposition", disp),
             ("cache-control", "no-store".into()),
             ("x-content-type-options", "nosniff".into()),
+            (
+                "content-security-policy",
+                "sandbox; default-src 'none'".into(),
+            ),
         ],
         content,
     )

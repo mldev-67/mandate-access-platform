@@ -257,19 +257,24 @@ export function NavigationDrawer() {
 export function ToastBanner() {
   const { toast, palette } = useApp()
   if (!toast) return null
+  const isDark = palette.mode === 'dark'
   const bg =
     toast.tone === 'ok'
       ? palette.green
       : toast.tone === 'bad'
-        ? palette.red
+        ? palette.redSolid
         : toast.tone === 'warn'
           ? palette.amber
           : palette.blue
+  const fg =
+    isDark && (toast.tone === 'ok' || toast.tone === 'warn')
+      ? '#0b1626'
+      : '#ffffff'
 
   return (
     <View style={styles.toastWrap} pointerEvents="none">
       <View style={[styles.toast, { backgroundColor: bg }]}>
-        <Text style={styles.toastText}>{toast.text}</Text>
+        <Text style={[styles.toastText, { color: fg }]}>{toast.text}</Text>
       </View>
     </View>
   )

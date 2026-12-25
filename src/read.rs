@@ -1552,6 +1552,9 @@ async fn read_scoped(
                 [
                     ("content-type", "application/xml; charset=utf-8"),
                     ("content-disposition", "attachment; filename=power.xml"),
+                    ("cache-control", "no-store"),
+                    ("x-content-type-options", "nosniff"),
+                    ("content-security-policy", "sandbox; default-src 'none'"),
                 ],
                 xml,
             )

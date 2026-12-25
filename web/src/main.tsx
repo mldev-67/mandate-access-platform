@@ -10,6 +10,7 @@ import { Audit } from './Audit'
 import { FnsStatus } from './Fns'
 import { DirectorDashboard, HrDashboard, SecurityDashboard } from './Dashboards'
 import { NotificationsBell } from './NotificationsBell'
+import { ErrorBoundary } from './ErrorBoundary'
 import React, { Fragment, useEffect, useState, useRef, type ReactNode } from 'react'
 import { createRoot } from 'react-dom/client'
 import { BrowserRouter, useNavigate, useLocation, Link } from 'react-router'
@@ -3652,9 +3653,11 @@ function decodeSafe(s: string) {
   }
 }
 createRoot(document.getElementById('root')!).render(
-  <QueryClientProvider client={client}>
-    <BrowserRouter>
-      <Main />
-    </BrowserRouter>
-  </QueryClientProvider>,
+  <ErrorBoundary>
+    <QueryClientProvider client={client}>
+      <BrowserRouter>
+        <Main />
+      </BrowserRouter>
+    </QueryClientProvider>
+  </ErrorBoundary>,
 )

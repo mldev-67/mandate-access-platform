@@ -11,7 +11,7 @@
   --subtle: #506077;
   --quiet: #5e6d83;
   --line: #1b45761c;
-  --stroke: #1b45762d;
+  --stroke: #1b45768f;
   --blue: #095ec8;
   --link: #0959ba;
   --tint: #0e6bef15;
@@ -25,6 +25,14 @@
   --green-dot-text: #ffffff;
   --red: #b52531;
   --red-bg: #dc20320e;
+  --red-dot-bg: #b52531;
+  --graph-power: #1d4ed8;
+  --graph-system: #0f766e;
+  --graph-vpn: #6d28d9;
+  --graph-seal: #b45309;
+  --graph-cert: #0369a1;
+  --graph-dismissal: #b91c1c;
+  --graph-pending: #475569;
   --neutral: #4b5c73;
   --neutral-bg: #53668911;
   --group-bg: var(--surface);
@@ -56,7 +64,7 @@
   --subtle: #b6c4da;
   --quiet: #9cacc6;
   --line: #b9d1ff22;
-  --stroke: #b9d1ff36;
+  --stroke: #b9d1ff7a;
   --blue: #1768ce;
   --link: #82baff;
   --tint: #3088ff26;
@@ -70,6 +78,14 @@
   --green-dot-text: #0b241b;
   --red: #ff898d;
   --red-bg: #f849541a;
+  --red-dot-bg: #b91c1c;
+  --graph-power: #60a5fa;
+  --graph-system: #2dd4bf;
+  --graph-vpn: #a78bfa;
+  --graph-seal: #fbbf24;
+  --graph-cert: #38bdf8;
+  --graph-dismissal: #f87171;
+  --graph-pending: #94a3b8;
   --neutral: #bdcbe3;
   --neutral-bg: #95a7c515;
   --group-bg: var(--glass);
@@ -1019,7 +1035,7 @@ form .actions { margin-top: 6px; justify-content: flex-end }
   height: 19px;
   padding: 0 4px;
   border-radius: 999px;
-  background: var(--red);
+  background: var(--red-dot-bg);
   color: #fff;
   font-size: 11px;
   font-weight: 800;

@@ -34,12 +34,12 @@ type GraphNode = {
 }
 
 const KIND_META: Record<NodeKind, { label: string; color: string; bg: string; icon: typeof faFileContract }> = {
-  power: { label: 'МЧД / Документ', color: '#1d4ed8', bg: '#eff6ff', icon: faFileContract },
-  system: { label: 'Права / ИС', color: '#0f766e', bg: '#f0fdfa', icon: faKey },
-  vpn: { label: 'VPN / Устройство', color: '#6d28d9', bg: '#f5f3ff', icon: faLaptop },
-  seal: { label: 'Печать / Штамп', color: '#b45309', bg: '#fffbeb', icon: faStamp },
-  cert: { label: 'Личная ЭП', color: '#0369a1', bg: '#f0f9ff', icon: faSignature },
-  dismissal: { label: 'Приказ Т-8', color: '#b91c1c', bg: '#fef2f2', icon: faUserSlash },
+  power: { label: 'МЧД / Документ', color: 'var(--graph-power)', bg: 'var(--tint)', icon: faFileContract },
+  system: { label: 'Права / ИС', color: 'var(--graph-system)', bg: 'var(--green-bg)', icon: faKey },
+  vpn: { label: 'VPN / Устройство', color: 'var(--graph-vpn)', bg: 'var(--tint)', icon: faLaptop },
+  seal: { label: 'Печать / Штамп', color: 'var(--graph-seal)', bg: 'var(--amber-bg)', icon: faStamp },
+  cert: { label: 'Личная ЭП', color: 'var(--graph-cert)', bg: 'var(--tint)', icon: faSignature },
+  dismissal: { label: 'Приказ Т-8', color: 'var(--graph-dismissal)', bg: 'var(--red-bg)', icon: faUserSlash },
 }
 
 const FILTER_OPTIONS: Array<['all' | NodeKind, string]> = [
@@ -314,10 +314,10 @@ export function AuthorityGraphModal({
   }, [nodes])
 
   const edgeColor = (n: GraphNode) => {
-    if (n.kind === 'dismissal') return '#dc2626'
-    if (n.status === 'revoked') return '#ef4444'
-    if (n.status === 'warn') return '#d97706'
-    if (n.status === 'pending') return '#64748b'
+    if (n.kind === 'dismissal') return 'var(--graph-dismissal)'
+    if (n.status === 'revoked') return 'var(--red)'
+    if (n.status === 'warn') return 'var(--amber)'
+    if (n.status === 'pending') return 'var(--graph-pending)'
     return KIND_META[n.kind].color
   }
 
@@ -378,9 +378,9 @@ export function AuthorityGraphModal({
                 display: 'inline-flex',
                 alignItems: 'center',
                 gap: 6,
-                background: simulateDismissal ? '#fef2f2' : 'var(--sheet)',
-                color: simulateDismissal ? '#b91c1c' : 'var(--text)',
-                borderColor: simulateDismissal ? '#fca5a5' : 'var(--line)',
+                background: simulateDismissal ? 'var(--red-bg)' : 'var(--sheet)',
+                color: simulateDismissal ? 'var(--red)' : 'var(--text)',
+                borderColor: simulateDismissal ? 'color-mix(in srgb, var(--red), transparent 52%)' : 'var(--line)',
               }}
             >
               <Icon icon={simulateDismissal ? faRotateRight : faUserSlash} />
@@ -453,7 +453,7 @@ export function AuthorityGraphModal({
                       cx={(CX + n.x) / 2}
                       cy={(CY + n.y) / 2}
                       r={active ? 5 : 3.5}
-                      fill={n.status === 'revoked' ? '#ef4444' : col}
+                      fill={n.status === 'revoked' ? 'var(--red)' : col}
                       stroke="var(--surface)"
                       strokeWidth={1.5}
                     />
@@ -485,7 +485,7 @@ export function AuthorityGraphModal({
                       height={nh}
                       rx={12}
                       fill="var(--sheet)"
-                      stroke={isSelected || isHover ? col : isOff ? '#fca5a5' : 'var(--line)'}
+                      stroke={isSelected || isHover ? col : isOff ? 'color-mix(in srgb, var(--red), transparent 45%)' : 'var(--stroke)'}
                       strokeWidth={isSelected ? 2.5 : isHover ? 2 : 1.2}
                       strokeDasharray={isOff ? '5 3' : undefined}
                     />
@@ -500,7 +500,7 @@ export function AuthorityGraphModal({
                     >
                       {n.title.length > 17 ? n.title.slice(0, 16) + '…' : n.title}
                     </text>
-                    <text x={20} y={42} fontSize={10.2} fill={isOff ? '#b91c1c' : 'var(--subtle)'}>
+                    <text x={20} y={42} fontSize={10.2} fill={isOff ? 'var(--red)' : 'var(--subtle)'}>
                       {isOff && n.kind !== 'dismissal'
                         ? `✕ ${n.statusLabel}`
                         : meta.label === n.subtitle
@@ -564,7 +564,7 @@ export function AuthorityGraphModal({
                     display: 'inline-flex',
                     alignItems: 'center',
                     justifyContent: 'center',
-                    background: simulateDismissal && selectedNode?.status === 'revoked' ? '#fef2f2' : 'var(--hover)',
+                    background: simulateDismissal && selectedNode?.status === 'revoked' ? 'var(--red-bg)' : 'var(--hover)',
                     color: selectedNode ? edgeColor(selectedNode) : 'var(--link)',
                   }}
                 >

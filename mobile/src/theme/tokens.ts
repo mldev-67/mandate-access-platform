@@ -26,6 +26,7 @@ export interface Palette {
   greenBg: string
   greenLine: string
   red: string
+  redSolid: string
   redBg: string
   redLine: string
   neutral: string
@@ -49,7 +50,7 @@ export const lightPalette: Palette = {
   subtle: '#506077',
   quiet: '#5e6d83',
   line: 'rgba(27, 69, 118, 0.11)',
-  stroke: 'rgba(27, 69, 118, 0.18)',
+  stroke: 'rgba(27, 69, 118, 0.56)',
   blue: '#095ec8',
   link: '#0959ba',
   tint: 'rgba(14, 107, 239, 0.09)',
@@ -62,6 +63,7 @@ export const lightPalette: Palette = {
   greenBg: '#ecfdf3',
   greenLine: 'rgba(11, 110, 79, 0.34)',
   red: '#b52531',
+  redSolid: '#b52531',
   redBg: 'rgba(220, 32, 50, 0.07)',
   redLine: 'rgba(181, 37, 49, 0.28)',
   neutral: '#4b5c73',
@@ -85,7 +87,7 @@ export const darkPalette: Palette = {
   subtle: '#b6c4da',
   quiet: '#9cacc6',
   line: 'rgba(185, 209, 255, 0.14)',
-  stroke: 'rgba(185, 209, 255, 0.23)',
+  stroke: 'rgba(185, 209, 255, 0.48)',
   blue: '#1768ce',
   link: '#82baff',
   tint: 'rgba(48, 136, 255, 0.16)',
@@ -98,6 +100,7 @@ export const darkPalette: Palette = {
   greenBg: '#11382a',
   greenLine: 'rgba(94, 230, 168, 0.38)',
   red: '#ff898d',
+  redSolid: '#b91c1c',
   redBg: 'rgba(248, 73, 84, 0.13)',
   redLine: 'rgba(255, 137, 141, 0.36)',
   neutral: '#bdcbe3',

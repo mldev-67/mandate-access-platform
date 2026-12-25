@@ -33,7 +33,7 @@ export function NotificationsBellButton() {
     >
       <Ionicons name="notifications-outline" size={20} color={palette.text} />
       {unreadAlertsCount > 0 && (
-        <View style={[styles.dot, { backgroundColor: palette.red }]}>
+        <View style={[styles.dot, { backgroundColor: palette.redSolid }]}>
           <Text style={styles.dotText}>{badgeText}</Text>
         </View>
       )}

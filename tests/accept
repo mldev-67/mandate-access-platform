@@ -7,6 +7,10 @@ case "${1:-all}" in
     quick|business|security) suite=$1 ;;
     *) echo 'Usage: ./tests/accept [quick|business|security]' >&2; exit 2 ;;
 esac
+if command -v cargo >/dev/null 2>&1; then
+    echo "Проверка unit-тестов Rust (cargo test --locked)"
+    cargo test --locked
+fi
 umask 077
 unset COMPOSE_FILE COMPOSE_ENV_FILES COMPOSE_PROFILES SEVER_DB VPN_ENDPOINT
 export COMPOSE_PROJECT_NAME="sever-qa-$(openssl rand -hex 8)"
