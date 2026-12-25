@@ -2096,6 +2096,14 @@ function Portal({ user, onLock }: { user: User; onLock: () => void }) {
         tasks={tasks}
         data={d}
         defaultExpanded={defaultExpanded}
+        onOpenEmployee={
+          nav.includes('employees')
+            ? (id) => {
+                setAnchor(undefined)
+                go('employees', id)
+              }
+            : undefined
+        }
       />
     ) : (
       <Empty key={c.id}>Сотрудник недоступен</Empty>
@@ -2231,42 +2239,46 @@ function Portal({ user, onLock }: { user: User; onLock: () => void }) {
         return (
           <>
             {registry()}
-            {(isHr || director) && (
-              <div className="hr-subpanel">
-                <HrDocumentsPanel
-                  items={d.hrDocuments ?? []}
-                  role={role}
-                  selfId={person}
-                  data={d}
-                  org={org.id}
-                  csrf={user.csrf}
-                  onChanged={() => {
-                    void result.refetch()
-                  }}
-                />
-              </div>
-            )}
-            {isHr && (
+            {!(isHr && empSubTab === 'dismissing') && (
               <>
-                <div className="hr-subpanel">
-                  <HrPersonalCardsQueue org={org.id} csrf={user.csrf} />
-                </div>
-                <div className="hr-subpanel">
-                  <HrCareerQueue org={org.id} csrf={user.csrf} />
-                </div>
-                <div className="hr-subpanel">
-                  <PdChangePanel
-                    items={d.pdChanges ?? []}
-                    role={role}
-                    selfId={person}
-                    data={d}
-                    org={org.id}
-                    csrf={user.csrf}
-                    onChanged={() => {
-                      void result.refetch()
-                    }}
-                  />
-                </div>
+                {(isHr || director) && (
+                  <div className="hr-subpanel">
+                    <HrDocumentsPanel
+                      items={d.hrDocuments ?? []}
+                      role={role}
+                      selfId={person}
+                      data={d}
+                      org={org.id}
+                      csrf={user.csrf}
+                      onChanged={() => {
+                        void result.refetch()
+                      }}
+                    />
+                  </div>
+                )}
+                {isHr && (
+                  <>
+                    <div className="hr-subpanel">
+                      <HrPersonalCardsQueue org={org.id} csrf={user.csrf} />
+                    </div>
+                    <div className="hr-subpanel">
+                      <HrCareerQueue org={org.id} csrf={user.csrf} />
+                    </div>
+                    <div className="hr-subpanel">
+                      <PdChangePanel
+                        items={d.pdChanges ?? []}
+                        role={role}
+                        selfId={person}
+                        data={d}
+                        org={org.id}
+                        csrf={user.csrf}
+                        onChanged={() => {
+                          void result.refetch()
+                        }}
+                      />
+                    </div>
+                  </>
+                )}
               </>
             )}
           </>
@@ -2278,47 +2290,49 @@ function Portal({ user, onLock }: { user: User; onLock: () => void }) {
           <>
             {card(self)}
             {(role === 'employee' || role === 'manager') && (
-              <div className="hr-subpanel">
-                <MyAssignmentsPanel
-                  org={org.homeOrg ?? org.id}
-                  csrf={user.csrf}
-                  role={role}
-                />
-              </div>
+              <>
+                <div className="hr-subpanel">
+                  <MyAssignmentsPanel
+                    org={org.homeOrg ?? org.id}
+                    csrf={user.csrf}
+                    role={role}
+                  />
+                </div>
+                <div className="hr-subpanel">
+                  <PersonalCardPanel
+                    org={org.homeOrg ?? org.id}
+                    csrf={user.csrf}
+                    orgTitle={org.id === 'all' ? 'Основной работодатель' : org.title}
+                  />
+                </div>
+                <div className="hr-subpanel">
+                  <HrDocumentsPanel
+                    items={d.hrDocuments ?? []}
+                    role={role}
+                    selfId={person}
+                    data={d}
+                    org={org.homeOrg ?? org.id}
+                    csrf={user.csrf}
+                    onChanged={() => {
+                      void result.refetch()
+                    }}
+                  />
+                </div>
+                <div className="hr-subpanel">
+                  <PdChangePanel
+                    items={d.pdChanges ?? []}
+                    role={role}
+                    selfId={person}
+                    data={d}
+                    org={org.homeOrg ?? org.id}
+                    csrf={user.csrf}
+                    onChanged={() => {
+                      void result.refetch()
+                    }}
+                  />
+                </div>
+              </>
             )}
-            <div className="hr-subpanel">
-              <PersonalCardPanel
-                org={org.homeOrg ?? org.id}
-                csrf={user.csrf}
-                orgTitle={org.id === 'all' ? 'Основной работодатель' : org.title}
-              />
-            </div>
-            <div className="hr-subpanel">
-              <HrDocumentsPanel
-                items={d.hrDocuments ?? []}
-                role={role}
-                selfId={person}
-                data={d}
-                org={org.homeOrg ?? org.id}
-                csrf={user.csrf}
-                onChanged={() => {
-                  void result.refetch()
-                }}
-              />
-            </div>
-            <div className="hr-subpanel">
-              <PdChangePanel
-                items={d.pdChanges ?? []}
-                role={role}
-                selfId={person}
-                data={d}
-                org={org.homeOrg ?? org.id}
-                csrf={user.csrf}
-                onChanged={() => {
-                  void result.refetch()
-                }}
-              />
-            </div>
           </>
         )
       case 'powers': {

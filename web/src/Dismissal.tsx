@@ -153,6 +153,7 @@ type Props = {
   tasks: (items: Data['tasks']) => React.ReactNode
   data: Data
   defaultExpanded?: boolean
+  onOpenEmployee?: (personId: string) => void
 }
 
 export function DismissalDetails({
@@ -168,6 +169,7 @@ export function DismissalDetails({
   tasks,
   data,
   defaultExpanded = false,
+  onOpenEmployee,
 }: Props) {
   const [expanded, setExpanded] = useState(defaultExpanded)
   const [t8Open, setT8Open] = useState(false)
@@ -318,7 +320,29 @@ export function DismissalDetails({
         onClick={() => setExpanded((v) => !v)}
       >
         <div className="accordion-title">
-          <strong>{e.name}</strong>
+          {onOpenEmployee ? (
+            <span
+              role="link"
+              tabIndex={0}
+              className="emp-card-link"
+              title="Открыть карточку сотрудника"
+              onClick={(ev) => {
+                ev.stopPropagation()
+                onOpenEmployee(e.id)
+              }}
+              onKeyDown={(ev) => {
+                if (ev.key === 'Enter' || ev.key === ' ') {
+                  ev.preventDefault()
+                  ev.stopPropagation()
+                  onOpenEmployee(e.id)
+                }
+              }}
+            >
+              {e.name}
+            </span>
+          ) : (
+            <strong>{e.name}</strong>
+          )}
           <small>{context}</small>
           {c.stage === 'in_progress' && c.progress && !expanded && (
             <div className="accordion-progress-mini">
