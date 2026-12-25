@@ -29,7 +29,11 @@ struct Error(u16, &'static str);
 impl IntoResponse for Error {
     fn into_response(self) -> Response {
         (
-            StatusCode::from_u16(self.0).unwrap(),
+            StatusCode::from_u16(self.0).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR),
+            [(
+                axum::http::header::CONTENT_TYPE,
+                "application/json; charset=utf-8",
+            )],
             Json(json!({"code":self.0,"message":self.1,"requestId":uid()})),
         )
             .into_response()

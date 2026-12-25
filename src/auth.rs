@@ -160,15 +160,31 @@ pub async fn step_up_start(State(db): State<PgPool>, h: HeaderMap) -> Result<Res
     ))
 }
 
+fn auth_error_page(status: u16, title: &str, message: &str) -> Response {
+    let html = format!(
+        r#"<!doctype html><html lang="ru"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Север · {title}</title><style>body{{margin:0;min-height:100vh;display:grid;place-items:center;padding:24px;font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif;background:#edf3fa;color:#152034}}.card{{max-width:440px;width:100%;background:#fff;border:1px solid #cbd5e1;border-radius:16px;padding:28px;box-shadow:0 8px 30px rgba(14,57,112,.08)}}h1{{margin:0 0 10px;font-size:20px}}p{{margin:0 0 20px;line-height:1.5;color:#506077;font-size:14.5px}}a{{display:inline-flex;align-items:center;justify-content:center;padding:10px 18px;border-radius:10px;background:#095ec8;color:#fff;text-decoration:none;font-weight:700;font-size:14px}}</style></head><body><div class="card"><h1>{title}</h1><p>{message}</p><a href="/auth/login">Войти снова</a></div></body></html>"#
+    );
+    (
+        axum::http::StatusCode::from_u16(status).unwrap_or(axum::http::StatusCode::FORBIDDEN),
+        [(axum::http::header::CONTENT_TYPE, "text/html; charset=utf-8")],
+        html,
+    )
+        .into_response()
+}
+
 pub async fn finish(
     State(db): State<PgPool>,
     h: HeaderMap,
     Query(params): Query<HashMap<String, String>>,
 ) -> Result<Response> {
     let app = app(&h)?;
-    let state = params.get("state").ok_or_else(denied)?;
-    require(state == cookie(&h, "__Host-state"), denied())?;
-    let (verifier, profile, subject, purpose, session_token) =
+    let Some(state) = params.get("state") else {
+        return Ok(Redirect::to("/auth/login").into_response());
+    };
+    if state != cookie(&h, "__Host-state") {
+        return Ok(Redirect::to("/auth/login").into_response());
+    }
+    let Some((verifier, profile, subject, purpose, session_token)) =
         sqlx::query_as::<_, (String, String, String, String, Option<String>)>(
             "delete from challenge c using authorized_device d, account a
           where c.profile=d.profile and d.login=a.login and d.ip=$1 and d.revoked is null
@@ -178,8 +194,11 @@ pub async fn finish(
         .bind(header(&h, "x-device"))
         .bind(state)
         .bind(app)
-        .fetch_one(&db)
-        .await?;
+        .fetch_optional(&db)
+        .await?
+    else {
+        return Ok(Redirect::to("/auth/login").into_response());
+    };
     let client = reqwest::Client::builder()
         .timeout(std::time::Duration::from_secs(8))
         .redirect(reqwest::redirect::Policy::none())
@@ -209,13 +228,13 @@ pub async fn finish(
         .await?;
     require(info_resp.status().is_success(), denied())?;
     let info = info_resp.json::<V>().await?;
-    require(
-        info["sub"] == subject,
-        Error(
+    if info["sub"] != subject {
+        return Ok(auth_error_page(
             403,
-            "Войдите под учётной записью владельца VPN. Закройте приватное окно и попробуйте снова.",
-        ),
-    )?;
+            "Неверная учётная запись",
+            "Войдите под учётной записью владельца активного VPN-профиля. Закройте окно входа и попробуйте снова.",
+        ));
+    }
     // The device or the last employment may have been revoked during the OIDC exchange.
     let mut tx = db.begin().await?;
     let login: String = scalar("SELECT d.login FROM device d JOIN authorized_device a USING(profile) WHERE d.profile=$1 AND d.revoked IS NULL FOR UPDATE OF d")
