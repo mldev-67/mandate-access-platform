@@ -753,7 +753,8 @@ async fn view(db: &mut PgConnection, u: &User) -> Result<V> {
                 EXISTS(SELECT FROM operation o WHERE o.case_id=c.id AND o.kind='mail' AND o.done IS NOT NULL) AS mail_done,
                 (SELECT o.result FROM operation o WHERE o.case_id=c.id AND o.kind='mail' LIMIT 1) AS mail_state
          ) pr ON true
-         WHERE ($1='all' OR c.org=$1) AND ($3 OR c.person=$2)
+         WHERE ($1='all' OR c.org=$1)
+           AND ($3 OR c.person=$2 OR ($5 AND c.director_approved_at IS NULL AND c.cancelled IS NULL AND c.corrected IS NULL))
            AND NOT ({COMPLETED_DISMISSAL_SQL})
          ORDER BY c.created DESC"
     );
@@ -762,6 +763,7 @@ async fn view(db: &mut PgConnection, u: &User) -> Result<V> {
         .bind(&u.person)
         .bind(matches!(u.role.as_str(), "security" | "hr" | "audit"))
         .bind(matches!(u.role.as_str(), "security" | "hr"))
+        .bind(u.role == "director")
         .fetch_all(&mut *db)
         .await?;
     let devices = if matches!(u.role.as_str(), "security" | "sysadmin") {
