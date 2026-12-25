@@ -243,10 +243,61 @@ dialog.modal-wide {
   padding-block: 14px; flex-wrap: nowrap;
 }
 .crumbs { display: flex; align-items: center; flex-wrap: wrap; gap: 11px; font-size: 14px; line-height: 1.25; font-weight: 650; color: var(--subtle); min-width: 0 }
+.skip-link {
+  position: fixed;
+  top: -100px;
+  left: 14px;
+  z-index: 100;
+  padding: 10px 16px;
+  border-radius: 10px;
+  background: var(--blue);
+  color: #fff;
+  font-weight: 700;
+  text-decoration: none;
+  box-shadow: var(--shadow);
+  transition: top .15s ease;
+}
+.skip-link:focus {
+  top: 12px;
+}
+.callout {
+  padding: 11px 14px;
+  border-radius: 12px;
+  border: 1px solid var(--blue-line);
+  background: var(--tint);
+  color: var(--text);
+  font-size: 13.5px;
+  line-height: 1.45;
+}
+.callout.ok {
+  border-color: var(--green-line);
+  background: var(--green-bg);
+  color: var(--green);
+}
+.graph-layout {
+  display: grid;
+  grid-template-columns: minmax(0, 1.85fr) minmax(260px, 1fr);
+  gap: 14px;
+  align-items: stretch;
+}
+@media (max-width: 820px) {
+  .graph-layout {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .crumbs a, .crumbs button, .crumbs > span {
+    min-height: 36px;
+  }
+}
+input[type="checkbox"] {
+  width: 20px;
+  height: 20px;
+  min-height: 20px;
+  cursor: pointer;
+}
 .crumbs a,.crumbs button,.crumbs > span {
   display: inline-flex; align-items: center; line-height: 1.25;
   text-decoration: none; overflow-wrap: anywhere;
-  min-height: 28px; padding: 0; border: none; background: transparent; font: inherit;
+  min-height: 32px; padding: 0; border: none; background: transparent; font: inherit;
 }
 .crumbs a,.crumbs button { color: var(--link) }
 .crumbs > svg { color: var(--quiet); font-size: 10px; display: block }

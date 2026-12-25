@@ -6,6 +6,7 @@ import { AppProvider, useApp } from './src/context/AppContext'
 import { BottomTabBar, NavigationDrawer, ToastBanner, TopBar } from './src/components/AppChrome'
 import { NotificationsModal } from './src/components/NotificationsModal'
 import { LockScreen } from './src/components/LockScreen'
+import { ErrorBoundary } from './src/components/ErrorBoundary'
 import { LoginScreen } from './src/screens/LoginScreen'
 import { DashboardScreen } from './src/screens/DashboardScreen'
 import { MandatesScreen } from './src/screens/MandatesScreen'
@@ -89,11 +90,13 @@ function PortalShell() {
 
 export default function App() {
   return (
-    <SafeAreaProvider>
-      <AppProvider>
-        <PortalShell />
-      </AppProvider>
-    </SafeAreaProvider>
+    <ErrorBoundary>
+      <SafeAreaProvider>
+        <AppProvider>
+          <PortalShell />
+        </AppProvider>
+      </SafeAreaProvider>
+    </ErrorBoundary>
   )
 }
 

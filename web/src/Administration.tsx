@@ -466,10 +466,11 @@ export function VpnInvites({ org, csrf }: { org: string; csrf: string }) {
     setCreatedCode(null)
     setBusy(true)
     try {
-      const res = await fetch('/api/v1/orgs/' + org + '/vpn-invites', {
+      const res = await fetch('/api/v1/orgs/' + encodeURIComponent(org) + '/vpn-invites', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': csrf },
         body: JSON.stringify({ login: login.trim(), label: label.trim(), ttlHours: Number(ttlHours) || 24 }),
+        signal: AbortSignal.timeout(15000),
       })
       const body = (await res.json().catch(() => ({}))) as { code?: string; message?: string }
       if (!res.ok) {
@@ -487,11 +488,24 @@ export function VpnInvites({ org, csrf }: { org: string; csrf: string }) {
   }
 
   const revoke = async (id: string) => {
-    await fetch('/api/v1/orgs/' + org + '/vpn-invites/' + id + '/revoke', {
-      method: 'POST',
-      headers: { 'X-CSRF-Token': csrf },
-    })
-    await refresh()
+    setError(null)
+    try {
+      const res = await fetch(
+        '/api/v1/orgs/' + encodeURIComponent(org) + '/vpn-invites/' + encodeURIComponent(id) + '/revoke',
+        {
+          method: 'POST',
+          headers: { 'X-CSRF-Token': csrf },
+          signal: AbortSignal.timeout(15000),
+        },
+      )
+      if (!res.ok) {
+        const body = (await res.json().catch(() => ({}))) as { message?: string }
+        setError(body.message || 'Не удалось отозвать код активации')
+      }
+      await refresh()
+    } catch {
+      setError('Ошибка сети при отзыве кода')
+    }
   }
 
   const statusText: Record<InviteItem['status'], string> = {

@@ -396,14 +396,7 @@ export function AuthorityGraphModal({
         </div>
 
         {/* Main graph + inspector */}
-        <div
-          style={{
-            display: 'grid',
-            gridTemplateColumns: 'minmax(0, 1.85fr) minmax(260px, 1fr)',
-            gap: 14,
-            alignItems: 'stretch',
-          }}
-        >
+        <div className="graph-layout">
           {/* Interactive SVG canvas */}
           <div
             style={{
@@ -473,8 +466,17 @@ export function AuthorityGraphModal({
                 return (
                   <g
                     key={n.id}
+                    role="button"
+                    tabIndex={0}
+                    aria-label={`${n.title}: ${n.statusLabel}`}
                     transform={`translate(${n.x - nw / 2}, ${n.y - nh / 2})`}
                     onClick={() => setSelectedId(n.id)}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter' || e.key === ' ') {
+                        e.preventDefault()
+                        setSelectedId(n.id)
+                      }
+                    }}
                     onMouseEnter={() => setHoveredId(n.id)}
                     onMouseLeave={() => setHoveredId(null)}
                     style={{ cursor: 'pointer', transition: 'opacity 0.25s ease' }}

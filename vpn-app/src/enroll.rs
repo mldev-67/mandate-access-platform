@@ -103,8 +103,12 @@ pub fn enroll_device(
     allow_lab_tls: bool,
 ) -> Result<VpnProfile, String> {
     let base = server_url.trim().trim_end_matches('/');
-    if base.is_empty() || (!base.starts_with("https://") && !base.starts_with("http://")) {
-        return Err("Укажите адрес сервера (например, https://portal.sever.net)".into());
+    if base.is_empty()
+        || (!base.starts_with("https://") && !(allow_lab_tls && base.starts_with("http://")))
+    {
+        return Err(
+            "Требуется HTTPS-адрес сервера (http:// разрешён только в лабораторном режиме)".into(),
+        );
     }
     if code.trim().len() < 8 {
         return Err("Введите одноразовый код активации (SVR-...)".into());

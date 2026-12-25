@@ -90,11 +90,19 @@ export function CounterpartyNotices({
     setError(null)
     setMessage(null)
     try {
-      const res = await fetch('/api/v1/orgs/' + org + '/counterparty-notices/' + notice.id + '/send', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': csrf },
-        body: JSON.stringify({ channel, evidenceRef }),
-      })
+      const res = await fetch(
+        '/api/v1/orgs/' +
+          encodeURIComponent(org) +
+          '/counterparty-notices/' +
+          encodeURIComponent(notice.id) +
+          '/send',
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': csrf },
+          body: JSON.stringify({ channel, evidenceRef }),
+          signal: AbortSignal.timeout(15000),
+        },
+      )
       const body = (await res.json().catch(() => ({}))) as {
         message?: string
         evidenceRef?: string

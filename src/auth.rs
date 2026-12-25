@@ -31,9 +31,24 @@ fn set(mut response: Response, key: &str, value: &str, age: u32) -> Response {
     );
     response
 }
+fn ct_eq(a: &[u8], b: &[u8]) -> bool {
+    if a.len() != b.len() {
+        return false;
+    }
+    let mut diff = 0u8;
+    for (&x, &y) in a.iter().zip(b.iter()) {
+        diff |= x ^ y;
+    }
+    diff == 0
+}
 fn gateway(h: &HeaderMap) -> Result<()> {
+    let token = std::env::var("GW_TOKEN")
+        .ok()
+        .filter(|s| !s.is_empty())
+        .ok_or_else(denied)?;
+    let expected = format!("Bearer {token}");
     require(
-        header(h, "authorization") == format!("Bearer {}", std::env::var("GW_TOKEN").unwrap()),
+        ct_eq(header(h, "authorization").as_bytes(), expected.as_bytes()),
         denied(),
     )
 }
@@ -186,14 +201,14 @@ pub async fn finish(
         .await?;
     require(response.status().is_success(), denied())?;
     let payload = response.json::<V>().await?;
-    let info = client
+    let info_resp = client
         .get(format!("{INTERNAL}/userinfo"))
         .header("X-Forwarded-Proto", "https")
         .bearer_auth(payload["access_token"].as_str().ok_or_else(denied)?)
         .send()
-        .await?
-        .json::<V>()
         .await?;
+    require(info_resp.status().is_success(), denied())?;
+    let info = info_resp.json::<V>().await?;
     require(
         info["sub"] == subject,
         Error(
@@ -247,26 +262,37 @@ pub async fn session(
     write: bool,
 ) -> Result<(String, String)> {
     // Privileged roles (director, security, hr) expire after 10 minutes idle; others after 30 minutes.
-    let data = sqlx::query_as::<_, (String, String)>(
-        "update session s set seen=now() from authorized_device d
-          where s.token=$1 and d.profile=s.profile and d.ip=$2 and d.revoked is null
-            and s.app=$3 and s.issued>now()-interval '8 hours'
-            and s.seen>now()-CASE WHEN EXISTS(
-                SELECT FROM employed e WHERE e.login=d.login AND e.role IN ('director','security','hr')
-            ) THEN interval '10 minutes' ELSE interval '30 minutes' END
-          returning d.login,s.csrf",
+    let token_hash = digest(cookie(h, "__Host-sever"));
+    let (login, csrf, stale): (String, String, bool) = sqlx::query_as(
+        "SELECT d.login, s.csrf, (s.seen < now() - interval '60 seconds') AS stale
+           FROM session s
+           JOIN authorized_device d ON d.profile = s.profile
+          WHERE s.token = $1 AND d.ip = $2 AND d.revoked IS NULL
+            AND s.app = $3 AND s.issued > now() - interval '8 hours'
+            AND s.seen > now() - CASE WHEN EXISTS(
+                SELECT FROM employed e WHERE e.login = d.login AND e.role IN ('director','security','hr')
+            ) THEN interval '10 minutes' ELSE interval '30 minutes' END",
     )
-    .bind(digest(cookie(h, "__Host-sever")))
+    .bind(&token_hash)
     .bind(header(h, "x-device"))
     .bind(app(h)?)
-    .fetch_optional(db)
+    .fetch_optional(&mut *db)
     .await?
     .ok_or(Error(401, "Войдите через Север ID"))?;
+    if stale {
+        q("UPDATE session SET seen = now() WHERE token = $1 AND seen < now() - interval '60 seconds'")
+            .bind(&token_hash)
+            .execute(&mut *db)
+            .await?;
+    }
     if write {
         origin(h)?;
-        require(header(h, "x-csrf-token") == data.1, denied())?;
+        require(
+            ct_eq(header(h, "x-csrf-token").as_bytes(), csrf.as_bytes()),
+            denied(),
+        )?;
     }
-    Ok(data)
+    Ok((login, csrf))
 }
 
 pub async fn step_up_fresh(db: &mut PgConnection, h: &HeaderMap) -> Result<i64> {

@@ -41,7 +41,7 @@ impl Default for AppState {
             theme_dark: false,
             enroll_server: "https://portal.sever.net".into(),
             auto_open_portal: false,
-            allow_lab_tls: true,
+            allow_lab_tls: false,
             selected_id: None,
             profiles: Vec::new(),
         }
@@ -335,7 +335,7 @@ mod tests {
         let (priv_k, _) = generate_wireguard_keypair();
         let (_, srv_pub) = generate_wireguard_keypair();
         let sample = format!(
-            "[Interface]\nPrivateKey = {priv_k}\nAddress = 10.77.0.8/32\nDNS = 10.77.0.1\n\n[Peer]\nPublicKey = {srv_pub}\nAllowedIPs = 10.77.0.1/32\nEndpoint = 203.0.113.10:51828\n"
+            "[Interface]\nPrivateKey = {priv_k}\nAddress = 10.77.0.8/32\nDNS = 10.77.0.1\n\n[Peer]\nPublicKey = {srv_pub}\nAllowedIPs = 10.77.0.1/32\nEndpoint = 198.51.100.10:51828\n"
         );
         let p = parse_wg_conf(&sample, "pl_hr").unwrap();
         assert_eq!(p.ip, "10.77.0.8");

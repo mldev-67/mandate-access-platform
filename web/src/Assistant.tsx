@@ -594,7 +594,7 @@ export function Assistant({ d, self, confirm, org, csrf, onOpenTab }: Props) {
                     justifyContent: 'space-between',
                     gap: 10,
                     fontSize: 12,
-                    color: isUser ? 'rgba(255,255,255,0.82)' : 'var(--quiet)',
+                    color: isUser ? 'rgba(255,255,255,0.92)' : 'var(--quiet)',
                   }}
                 >
                   <strong

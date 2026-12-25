@@ -404,8 +404,26 @@ pub async fn apply(db: &mut PgConnection, u: &User, path: &[&str], v: &V) -> Res
                 .await?;
             let login: Option<String> = row.get("login");
             let name: String = row.get("name");
+            if let Some(ref target_login) = login
+                && u.role != "security"
+                && !u.all_orgs
+            {
+                require(
+                    !scalar::<_, bool>(
+                        "SELECT EXISTS(SELECT FROM employed WHERE login=$1 AND org<>$2)",
+                    )
+                    .bind(target_login)
+                    .bind(&u.org)
+                    .fetch_one(&mut *db)
+                    .await?,
+                    Error(
+                        403,
+                        "Сброс 2FA сотрудника нескольких компаний доступен только службе ИБ",
+                    ),
+                )?;
+            }
             let target_ref = login.as_deref().unwrap_or(id);
-            let body = format!("{name} ({target_ref}) · Сброс инициирован {}", u.login);
+            let body = format!("{name} ({target_ref}) · Запрос на сброс 2FA от {}", u.login);
             crate::commands::emit_notice(
                 db,
                 &u.org,
@@ -419,11 +437,11 @@ pub async fn apply(db: &mut PgConnection, u: &User, path: &[&str], v: &V) -> Res
             )
             .await?;
             Ok((
-                "Сброс второго фактора (2FA)",
+                "Запрос на сброс второго фактора (2FA)",
                 target_ref.to_string(),
                 json!({
                     "target": target_ref,
-                    "note": "Событие зафиксировано в журнале ИБ. Удаление OTP-ключа выполняется администратором в Keycloak"
+                    "note": "Запрос зафиксирован в журнале ИБ. Фактическое удаление OTP-ключа выполняется администратором в Keycloak"
                 }),
             ))
         }

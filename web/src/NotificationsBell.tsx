@@ -28,10 +28,16 @@ export function NotificationsBell({
   const [open, setOpen] = useState(false)
   const [marking, setMarking] = useState(false)
   const wrapRef = useRef<HTMLDivElement>(null)
+  const triggerRef = useRef<HTMLButtonElement>(null)
 
   const items = alerts?.items ?? []
   const unread = alerts?.unread ?? 0
   const badgeText = unread > 9 ? '9+' : String(unread)
+
+  const closeAndFocus = () => {
+    setOpen(false)
+    requestAnimationFrame(() => triggerRef.current?.focus())
+  }
 
   useEffect(() => {
     if (!open) return
@@ -41,7 +47,7 @@ export function NotificationsBell({
       }
     }
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') setOpen(false)
+      if (e.key === 'Escape') closeAndFocus()
     }
     document.addEventListener('mousedown', onMouseDown)
     window.addEventListener('keydown', onKeyDown)
@@ -74,6 +80,7 @@ export function NotificationsBell({
   return (
     <div className="bell-wrap" ref={wrapRef}>
       <button
+        ref={triggerRef}
         type="button"
         className="bell-btn"
         aria-label={unread > 0 ? `Уведомления (${unread})` : 'Уведомления'}

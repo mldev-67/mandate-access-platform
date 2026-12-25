@@ -188,8 +188,10 @@ pub async fn send(
             let masked = phone
                 .as_deref()
                 .map(|p| {
-                    if p.len() >= 4 {
-                        format!("••••{}", &p[p.len() - 4..])
+                    let chars: Vec<char> = p.chars().collect();
+                    if chars.len() >= 4 {
+                        let tail: String = chars[chars.len() - 4..].iter().collect();
+                        format!("••••{tail}")
                     } else {
                         "••••".into()
                     }

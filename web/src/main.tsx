@@ -1,6 +1,4 @@
 import { Workspace } from './Workspace'
-import { Assistant } from './Assistant'
-import { Archive } from './Archive'
 import { AuthorityCatalogPanel, HrDocumentsPanel, PdChangePanel } from './HrWorkflows'
 import { PersonalCardPanel, HrPersonalCardsQueue } from './PersonalCardForm'
 import { MyAssignmentsPanel, HrCareerQueue, ManagerCareerQueue } from './CareerMoves'
@@ -8,10 +6,9 @@ import { Notify } from './Notify'
 import { Organization, Team, Transfer, Accounts, Database, UnitField, Grafana, VpnInvites } from './Administration'
 import { Audit } from './Audit'
 import { FnsStatus } from './Fns'
-import { DirectorDashboard, HrDashboard, SecurityDashboard } from './Dashboards'
 import { NotificationsBell } from './NotificationsBell'
 import { ErrorBoundary } from './ErrorBoundary'
-import React, { Fragment, useEffect, useState, useRef, type ReactNode } from 'react'
+import React, { Fragment, Suspense, lazy, useEffect, useState, useRef, type ReactNode } from 'react'
 import { createRoot } from 'react-dom/client'
 import { BrowserRouter, useNavigate, useLocation, Link } from 'react-router'
 import { QueryClient, QueryClientProvider, useQuery } from '@tanstack/react-query'
@@ -81,10 +78,20 @@ import {
 } from './model'
 import './style.css'
 import { DismissalDetails } from './Dismissal'
-import { AuthorityGraphModal } from './AuthorityGraph'
-import { DismissalOrderPdfModal } from './DismissalOrderPdf'
 import { CounterpartyNotices } from './Counterparties'
 import type { Dismissal, Field, Form } from './model'
+
+const Assistant = lazy(() => import('./Assistant').then((m) => ({ default: m.Assistant })))
+const Archive = lazy(() => import('./Archive').then((m) => ({ default: m.Archive })))
+const DirectorDashboard = lazy(() => import('./Dashboards').then((m) => ({ default: m.DirectorDashboard })))
+const HrDashboard = lazy(() => import('./Dashboards').then((m) => ({ default: m.HrDashboard })))
+const SecurityDashboard = lazy(() => import('./Dashboards').then((m) => ({ default: m.SecurityDashboard })))
+const AuthorityGraphModal = lazy(() =>
+  import('./AuthorityGraph').then((m) => ({ default: m.AuthorityGraphModal })),
+)
+const DismissalOrderPdfModal = lazy(() =>
+  import('./DismissalOrderPdf').then((m) => ({ default: m.DismissalOrderPdfModal })),
+)
 
 const tabs = {
   dashboard: ['Дашборд', faChartPie],
@@ -274,7 +281,12 @@ function Portal({ user, onLock }: { user: User; onLock: () => void }) {
   const go = (key: Tab, id?: string) => navigate(link(key, id))
   const back = () => (window.history.state?.idx ? navigate(-1) : navigate(arg ? link(tab) : link(nav[0])))
   const prefix = 'orgs/' + org.id + '/'
-  const [dark, setDark] = useState(() => localStorage.getItem('theme') === 'dark')
+  const [dark, setDark] = useState(() => {
+    const saved = localStorage.getItem('theme')
+    if (saved === 'dark') return true
+    if (saved === 'light') return false
+    return typeof window !== 'undefined' && window.matchMedia?.('(prefers-color-scheme: dark)').matches
+  })
   const [open, setOpen] = useState(false)
   const [form, setForm] = useState<Form>()
   const [error, setError] = useState('')
@@ -3277,6 +3289,9 @@ function Portal({ user, onLock }: { user: User; onLock: () => void }) {
   const signState = signing(self)
   return (
     <div className="shell">
+      <a href="#main-content" className="skip-link">
+        Перейти к содержимому
+      </a>
       {open && <button className="overlay" onClick={() => setOpen(false)} aria-label="Закрыть меню" />}
       <aside className={'sidebar' + (open ? ' open' : '')}>
         <Brand />
@@ -3324,7 +3339,7 @@ function Portal({ user, onLock }: { user: User; onLock: () => void }) {
           </button>
         </div>
       </aside>
-      <main className="content">
+      <div className="content">
         <header className="topbar">
           <button className="menu" aria-label="Меню" aria-expanded={open} onClick={() => setOpen(!open)}>
             <I icon={faBars} />
@@ -3379,6 +3394,7 @@ function Portal({ user, onLock }: { user: User; onLock: () => void }) {
             )}
           </div>
         </header>
+        <main id="main-content" tabIndex={-1}>
         <div className="page-title">
           <h1>{detailTitle && tab !== 'employees' ? detailTitle : title(tab)}</h1>
           <div className="actions">{pageActions()}</div>
@@ -3390,9 +3406,12 @@ function Portal({ user, onLock }: { user: User; onLock: () => void }) {
             <Link to={link(tab)}>Вернуться в раздел</Link>
           </Panel>
         ) : (
-          contents(self)
+          <Suspense fallback={<Panel><Empty>Загрузка…</Empty></Panel>}>
+            {contents(self)}
+          </Suspense>
         )}
-      </main>
+        </main>
+      </div>
       {tab === 'employees' && selected && (
         <Modal title="Карточка сотрудника" anchor={anchor} close={back}>
           <div className="tools bar modal-crumbs">
@@ -3612,29 +3631,33 @@ function Portal({ user, onLock }: { user: User; onLock: () => void }) {
         </Modal>
       )}
       {graphEmployee && (
-        <AuthorityGraphModal
-          employee={graphEmployee}
-          data={d}
-          orgTitle={org.title}
-          onClose={() => setGraphEmployee(undefined)}
-          onOpenT8={(c) => {
-            setGraphEmployee(undefined)
-            setT8ModalCase(c)
-          }}
-        />
+        <Suspense fallback={null}>
+          <AuthorityGraphModal
+            employee={graphEmployee}
+            data={d}
+            orgTitle={org.title}
+            onClose={() => setGraphEmployee(undefined)}
+            onOpenT8={(c) => {
+              setGraphEmployee(undefined)
+              setT8ModalCase(c)
+            }}
+          />
+        </Suspense>
       )}
       {t8ModalCase &&
         (() => {
           const emp = d.employees.find((x) => x.id === t8ModalCase.person)
           if (!emp) return null
           return (
-            <DismissalOrderPdfModal
-              dismissal={t8ModalCase}
-              employee={emp}
-              org={org}
-              data={d}
-              onClose={() => setT8ModalCase(undefined)}
-            />
+            <Suspense fallback={null}>
+              <DismissalOrderPdfModal
+                dismissal={t8ModalCase}
+                employee={emp}
+                org={org}
+                data={d}
+                onClose={() => setT8ModalCase(undefined)}
+              />
+            </Suspense>
           )
         })()}
       {notice && (
