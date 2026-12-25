@@ -2,6 +2,33 @@ import type { Data, Dismissal, Org, Person } from './model'
 import { date } from './model'
 import { Modal } from './ui'
 
+const RU_MONTHS = [
+  'января',
+  'февраля',
+  'марта',
+  'апреля',
+  'мая',
+  'июня',
+  'июля',
+  'августа',
+  'сентября',
+  'октября',
+  'ноября',
+  'декабря',
+]
+
+function splitRuDate(iso?: string | null): { day: string; month: string; year2: string; full: string } {
+  const raw = iso ? Date.parse(iso) : Date.now()
+  if (!Number.isFinite(raw)) {
+    return { day: '___', month: '__________', year2: '___', full: '—' }
+  }
+  const dt = new Date(raw)
+  const dd = String(dt.getDate()).padStart(2, '0')
+  const mm = RU_MONTHS[dt.getMonth()] ?? ''
+  const yy = String(dt.getFullYear()).slice(-2)
+  return { day: dd, month: mm, year2: yy, full: date(dt.toISOString()) }
+}
+
 export function DismissalOrderPdfModal({
   dismissal,
   employee,
@@ -20,38 +47,30 @@ export function DismissalOrderPdfModal({
   const empDevices = data.devices.filter(
     (d) => d.name === employee.name || d.profile.includes(employee.number),
   )
-  const effectiveDate = dismissal.effective ? date(dismissal.effective) : date(new Date().toISOString())
-  const orderDate = effectiveDate
 
-  const handlePrint = () => {
-    window.print()
-  }
+  const eff = splitRuDate(dismissal.effective)
+  const orderDate = eff.full !== '—' ? eff.full : date(new Date().toISOString())
+  const orgUpper = (employee.orgTitle || org.title).toUpperCase()
+  const powersText = empPowers.length
+    ? empPowers.map((p) => `${p.id} (до ${date(p.until_date)})`).join('; ')
+    : ''
+  const sealsText = empSeals.length
+    ? empSeals.map((s) => `${s.id} (${s.label})`).join('; ')
+    : ''
+  const vpnText = empDevices.length
+    ? `Блокировка персональных доступов в дату увольнения (${empDevices.map((d) => d.profile).join(', ')})`
+    : 'Блокировка персональных доступов в дату увольнения'
 
   return (
     <Modal title={`Приказ об увольнении (Т-8) · № ${dismissal.order}`} close={onClose} wide>
-      <div style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
-        <div
-          className="no-print"
-          style={{
-            display: 'flex',
-            flexWrap: 'wrap',
-            gap: 10,
-            alignItems: 'center',
-            justifyContent: 'space-between',
-            padding: '10px 14px',
-            borderRadius: 12,
-            border: '1px solid #bfdbfe',
-            background: '#eff6ff',
-            color: '#1e3a8a',
-            fontSize: 13,
-          }}
-        >
+      <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
+        <div className="no-print callout" style={{ display: 'flex', flexWrap: 'wrap', gap: 10, alignItems: 'center', justifyContent: 'space-between' }}>
           <span>
-            <b>Документ сформирован автоматически</b> из карточки сотрудника и готов к сохранению в PDF.
-            Для вступления в силу требуются подписи <b>обеих сторон</b> (подписи формировать не нужно).
+            Унифицированная форма <b>№ Т-8</b> сформирована на <b>1 листе A4</b> с автозаполнением из карточки
+            сотрудника. Подписи формировать не нужно.
           </span>
           <div style={{ display: 'flex', gap: 8 }}>
-            <button type="button" className="primary" onClick={handlePrint}>
+            <button type="button" className="primary" onClick={() => window.print()}>
               Сохранить / распечатать PDF
             </button>
             <button type="button" onClick={onClose}>
@@ -60,202 +79,190 @@ export function DismissalOrderPdfModal({
           </div>
         </div>
 
-        {/* Printable official A4 sheet (Unified Form No. T-8) */}
-        <article
-          className="t8-pdf-sheet"
-          style={{
-            background: '#ffffff',
-            color: '#111827',
-            border: '1px solid #cbd5e1',
-            borderRadius: 8,
-            padding: '28px 34px',
-            fontFamily: '"Times New Roman", Georgia, serif',
-            lineHeight: 1.4,
-            fontSize: 13.5,
-            boxShadow: '0 4px 20px rgba(15, 23, 42, 0.08)',
-          }}
-        >
-          {/* Top-right official stamp */}
-          <div style={{ textAlign: 'right', fontSize: 10.5, color: '#374151', marginBottom: 14 }}>
+        {/* Exact Unified Form No. T-8 layout on ONE single A4 page */}
+        <article className="t8-pdf-sheet">
+          {/* Top-right statutory block */}
+          <div className="t8-stamp">
             <div>Унифицированная форма № Т-8</div>
-            <div>Утверждена Постановлением Госкомстата России от 05.01.2004 № 1</div>
-            <div style={{ marginTop: 4 }}>
-              <b>Код по ОКУД:</b> 0301006
-            </div>
-          </div>
-
-          {/* Organization header */}
-          <div style={{ textAlign: 'center', marginBottom: 16, borderBottom: '1.5px solid #111827', paddingBottom: 10 }}>
-            <div style={{ fontSize: 16, fontWeight: 700, textTransform: 'uppercase' }}>
-              {employee.orgTitle || org.title}
-            </div>
-            <div style={{ fontSize: 11.5, color: '#374151', marginTop: 2 }}>
-              {org.city || 'Российская Федерация'} · Автоматизированный кадровый контур «Север»
-            </div>
-          </div>
-
-          {/* Document Title & Number Box */}
-          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 16, marginBottom: 18 }}>
-            <div>
-              <div style={{ fontSize: 15.5, fontWeight: 700 }}>ПРИКАЗ (распоряжение)</div>
-              <div style={{ fontSize: 13 }}>
-                о прекращении (расторжении) трудового договора с работником (увольнении)
-              </div>
-            </div>
-            <table style={{ borderCollapse: 'collapse', fontSize: 12, flexShrink: 0 }}>
-              <thead>
-                <tr>
-                  <th style={{ border: '1px solid #111827', padding: '4px 10px', background: '#f3f4f6' }}>
-                    Номер документа
-                  </th>
-                  <th style={{ border: '1px solid #111827', padding: '4px 10px', background: '#f3f4f6' }}>
-                    Дата составления
-                  </th>
-                </tr>
-              </thead>
+            <div>Утверждена постановлением Госкомстата России</div>
+            <div>от 05.01.2004 № 1</div>
+            <table className="t8-code-table">
               <tbody>
                 <tr>
-                  <td style={{ border: '1px solid #111827', padding: '5px 10px', textAlign: 'center', fontWeight: 700 }}>
-                    {dismissal.order}
-                  </td>
-                  <td style={{ border: '1px solid #111827', padding: '5px 10px', textAlign: 'center' }}>
-                    {orderDate}
-                  </td>
+                  <td>Форма по ОКУД</td>
+                  <td className="t8-code-box">0301006</td>
+                </tr>
+                <tr>
+                  <td>по ОКПО</td>
+                  <td className="t8-code-box">&nbsp;</td>
                 </tr>
               </tbody>
             </table>
           </div>
 
-          {/* Core T-8 fields pulled automatically from employee card */}
-          <div style={{ marginBottom: 14 }}>
-            Прекратить действие трудового договора и уволить{' '}
-            <b style={{ borderBottom: '1px solid #111827', padding: '0 6px' }}>{effectiveDate}</b>
+          {/* Organization name */}
+          <div className="t8-org-wrap">
+            <div className="t8-org-line">{orgUpper}</div>
+            <div className="t8-caption">(наименование организации)</div>
           </div>
 
-          <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: 12.5, marginBottom: 16 }}>
+          {/* Document number & date table */}
+          <table className="t8-num-table">
+            <thead>
+              <tr>
+                <th>Номер документа</th>
+                <th>Дата составления</th>
+              </tr>
+            </thead>
             <tbody>
               <tr>
-                <td style={{ border: '1px solid #374151', padding: '6px 10px', width: '38%', background: '#f9fafb', fontWeight: 700 }}>
-                  Фамилия, имя, отчество работника
-                </td>
-                <td style={{ border: '1px solid #374151', padding: '6px 10px', fontWeight: 700 }}>
-                  {employee.name}
-                </td>
-              </tr>
-              <tr>
-                <td style={{ border: '1px solid #374151', padding: '6px 10px', background: '#f9fafb', fontWeight: 700 }}>
-                  Табельный номер
-                </td>
-                <td style={{ border: '1px solid #374151', padding: '6px 10px' }}>{employee.number}</td>
-              </tr>
-              <tr>
-                <td style={{ border: '1px solid #374151', padding: '6px 10px', background: '#f9fafb', fontWeight: 700 }}>
-                  Структурное подразделение
-                </td>
-                <td style={{ border: '1px solid #374151', padding: '6px 10px' }}>{employee.dept || '—'}</td>
-              </tr>
-              <tr>
-                <td style={{ border: '1px solid #374151', padding: '6px 10px', background: '#f9fafb', fontWeight: 700 }}>
-                  Должность (специальность, профессия)
-                </td>
-                <td style={{ border: '1px solid #374151', padding: '6px 10px' }}>{employee.job || '—'}</td>
-              </tr>
-              <tr>
-                <td style={{ border: '1px solid #374151', padding: '6px 10px', background: '#f9fafb', fontWeight: 700 }}>
-                  ИНН / СНИЛС (из карточки)
-                </td>
-                <td style={{ border: '1px solid #374151', padding: '6px 10px' }}>
-                  ИНН: {employee.inn || '—'} · СНИЛС: {employee.snils || '—'}
-                </td>
-              </tr>
-              <tr>
-                <td style={{ border: '1px solid #374151', padding: '6px 10px', background: '#f9fafb', fontWeight: 700 }}>
-                  Основание прекращения договора
-                </td>
-                <td style={{ border: '1px solid #374151', padding: '6px 10px' }}>
-                  {dismissal.reason || 'Расторжение трудового договора (указывается статья ТК РФ)'}
-                </td>
+                <td>{dismissal.order}</td>
+                <td>{orderDate}</td>
               </tr>
             </tbody>
           </table>
 
-          {/* Related powers/assets pulled automatically from employee card */}
-          <div style={{ marginBottom: 18 }}>
-            <div style={{ fontWeight: 700, fontSize: 12.5, marginBottom: 6 }}>
-              Приложение (сведения из реестра полномочий на дату формирования приказа):
+          {/* Centered Title */}
+          <div className="t8-title">
+            <div className="t8-title-main">ПРИКАЗ (распоряжение)</div>
+            <div className="t8-title-sub">
+              о прекращении (расторжении) трудового договора
+              <br />с работником (увольнении)
             </div>
-            <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: 11.5 }}>
+          </div>
+
+          {/* Termination dates */}
+          <div className="t8-line">
+            Прекратить действие трудового договора от «<span className="t8-u t8-u-xs">&nbsp;</span>»{' '}
+            <span className="t8-u t8-u-md">&nbsp;</span> 20<span className="t8-u t8-u-xs">&nbsp;</span> г. №{' '}
+            <span className="t8-u t8-u-sm">&nbsp;</span>,
+          </div>
+          <div className="t8-line">
+            уволить «<span className="t8-u t8-u-xs">{eff.day}</span>»{' '}
+            <span className="t8-u t8-u-md">{eff.month}</span> 20
+            <span className="t8-u t8-u-xs">{eff.year2}</span> г.
+          </div>
+          <div className="t8-caption t8-caption-center">(ненужное зачеркнуть)</div>
+
+          {/* Employee full name + personnel number */}
+          <div className="t8-fio-row">
+            <div className="t8-fio-main">
+              <div className="t8-field-line">{employee.name}</div>
+              <div className="t8-caption t8-caption-left">(фамилия, имя, отчество)</div>
+            </div>
+            <div className="t8-tab-wrap">
+              Табельный номер:{' '}
+              <span className="t8-u t8-u-tab">{employee.number}</span>
+            </div>
+          </div>
+
+          {/* Structural unit */}
+          <div className="t8-block">
+            <div className="t8-field-line">{employee.dept || ''}</div>
+            <div className="t8-caption t8-caption-left">(структурное подразделение)</div>
+          </div>
+
+          {/* Position */}
+          <div className="t8-block">
+            <div className="t8-field-line">{employee.job || ''}</div>
+            <div className="t8-caption t8-caption-left">
+              (должность (специальность, профессия), разряд, класс (категория) квалификации)
+            </div>
+          </div>
+
+          {/* Grounds */}
+          <div className="t8-block">
+            <div className="t8-field-line">{dismissal.reason || ''}</div>
+            <div className="t8-field-line">&nbsp;</div>
+            <div className="t8-caption t8-caption-center">
+              (основание прекращения (расторжения) трудового договора (увольнения))
+            </div>
+          </div>
+
+          {/* Supporting document */}
+          <div className="t8-block">
+            <div className="t8-line">
+              Основание (документ, номер, дата):{' '}
+              <span className="t8-u t8-u-grow">&nbsp;</span>
+            </div>
+            <div className="t8-field-line">&nbsp;</div>
+            <div className="t8-caption t8-caption-center">
+              (заявление работника, служебная записка, медицинское заключение и др.)
+            </div>
+          </div>
+
+          {/* Signatures — intentionally BLANK (no generated signatures) */}
+          <div className="t8-sig-row">
+            <span className="t8-sig-label">Руководитель организации</span>
+            <span className="t8-sig-col">
+              <span className="t8-sig-line">&nbsp;</span>
+              <span className="t8-caption">(должность)</span>
+            </span>
+            <span className="t8-sig-col t8-sig-col-sm">
+              <span className="t8-sig-line">&nbsp;</span>
+              <span className="t8-caption">(личная подпись)</span>
+            </span>
+            <span className="t8-sig-col">
+              <span className="t8-sig-line">&nbsp;</span>
+              <span className="t8-caption">(расшифровка подписи)</span>
+            </span>
+          </div>
+
+          <div className="t8-sig-row t8-sig-row-emp">
+            <span className="t8-sig-label">С приказом (распоряжением) работник ознакомлен</span>
+            <span className="t8-sig-col t8-sig-col-sm">
+              <span className="t8-sig-line">&nbsp;</span>
+              <span className="t8-caption">(личная подпись)</span>
+            </span>
+            <span className="t8-sig-date">
+              «<span className="t8-u t8-u-xs">&nbsp;</span>»{' '}
+              <span className="t8-u t8-u-sm">&nbsp;</span> 20<span className="t8-u t8-u-xs">&nbsp;</span> г.
+            </span>
+          </div>
+
+          {/* Trade union opinion */}
+          <div className="t8-union">
+            <div>Мотивированное мнение выборного профсоюзного органа в письменной форме</div>
+            <div>
+              (от «<span className="t8-u t8-u-xs">&nbsp;</span>»{' '}
+              <span className="t8-u t8-u-md">&nbsp;</span> 20<span className="t8-u t8-u-xs">&nbsp;</span> г. №{' '}
+              <span className="t8-u t8-u-sm">&nbsp;</span>) рассмотрено.
+            </div>
+          </div>
+
+          {/* Service appendix strictly below on the SAME page */}
+          <div className="t8-appendix">
+            <div className="t8-app-head">
+              СЛУЖЕБНОЕ ПРИЛОЖЕНИЕ К ПРИКАЗУ № <span className="t8-u t8-u-sm">{dismissal.order}</span>
+            </div>
+            <div className="t8-app-sub">
+              Прекращение полномочий и доступов (вне унифицированной формы Т-8)
+            </div>
+            <table className="t8-app-table">
               <tbody>
                 <tr>
-                  <td style={{ border: '1px solid #9ca3af', padding: '5px 8px', width: '34%', background: '#f9fafb', fontWeight: 700 }}>
-                    Доверенности / МЧД к отзыву
-                  </td>
-                  <td style={{ border: '1px solid #9ca3af', padding: '5px 8px' }}>
-                    {empPowers.length
-                      ? empPowers.map((p) => `${p.id} (до ${date(p.until_date)})`).join('; ')
-                      : 'Действующих доверенностей в реестре нет'}
-                  </td>
+                  <td className="t8-app-k">МЧД к отзыву</td>
+                  <td>{powersText}</td>
                 </tr>
                 <tr>
-                  <td style={{ border: '1px solid #9ca3af', padding: '5px 8px', background: '#f9fafb', fontWeight: 700 }}>
-                    Печати и штампы к возврату
-                  </td>
-                  <td style={{ border: '1px solid #9ca3af', padding: '5px 8px' }}>
-                    {empSeals.length
-                      ? empSeals.map((s) => `${s.id} (${s.label})`).join('; ')
-                      : 'Закреплённых печатей и штампов нет'}
-                  </td>
+                  <td className="t8-app-k">Печати и штампы</td>
+                  <td>{sealsText}</td>
                 </tr>
                 <tr>
-                  <td style={{ border: '1px solid #9ca3af', padding: '5px 8px', background: '#f9fafb', fontWeight: 700 }}>
-                    VPN-профили и ИТ-доступы
-                  </td>
-                  <td style={{ border: '1px solid #9ca3af', padding: '5px 8px' }}>
-                    {empDevices.length
-                      ? empDevices.map((d) => `${d.profile} (${d.ip})`).join('; ')
-                      : 'Персональные доступы блокируются в дату увольнения'}
-                  </td>
+                  <td className="t8-app-k">VPN и ИТ-доступы</td>
+                  <td>{vpnText}</td>
                 </tr>
                 <tr>
-                  <td style={{ border: '1px solid #9ca3af', padding: '5px 8px', background: '#f9fafb', fontWeight: 700 }}>
-                    Уведомления (ст. 189 ГК РФ)
-                  </td>
-                  <td style={{ border: '1px solid #9ca3af', padding: '5px 8px' }}>
-                    Авторассылка сотруднику + уведомление связанных контрагентов юридическим отделом
+                  <td className="t8-app-k">Уведомления</td>
+                  <td>
+                    Уведомление сотрудника и связанных контрагентов юридическим отделом (ст. 189 ГК РФ)
                   </td>
                 </tr>
               </tbody>
             </table>
-          </div>
-
-          {/* TWO EMPTY SIGNATURE BLOCKS (explicitly no signatures generated) */}
-          <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 28, marginTop: 26, paddingTop: 12, borderTop: '1px dashed #6b7280' }}>
-            <div>
-              <div style={{ fontWeight: 700, fontSize: 12, marginBottom: 22 }}>
-                Руководитель организации (уполномоченное лицо):
-              </div>
-              <div style={{ borderBottom: '1px solid #111827', height: 22 }} />
-              <div style={{ fontSize: 10.5, color: '#4b5563', display: 'flex', justifyContent: 'space-between', marginTop: 3 }}>
-                <span>(подпись)</span>
-                <span>(расшифровка подписи)</span>
-                <span>(дата)</span>
-              </div>
+            <div className="t8-foot">
+              Проект: основание увольнения и недостающие реквизиты подлежат заполнению до подписания.
             </div>
-            <div>
-              <div style={{ fontWeight: 700, fontSize: 12, marginBottom: 22 }}>
-                С приказом (распоряжением) работник ознакомлен:
-              </div>
-              <div style={{ borderBottom: '1px solid #111827', height: 22 }} />
-              <div style={{ fontSize: 10.5, color: '#4b5563', display: 'flex', justifyContent: 'space-between', marginTop: 3 }}>
-                <span>(подпись)</span>
-                <span>{employee.name}</span>
-                <span>(дата)</span>
-              </div>
-            </div>
-          </div>
-
-          <div style={{ marginTop: 16, fontSize: 10, color: '#6b7280', textAlign: 'center' }}>
-            Статус документа: ожидает подписания обеими сторонами · Файл: T8_{dismissal.order}_{employee.number}.pdf · Сформировано автоматически в «Север»
           </div>
         </article>
       </div>

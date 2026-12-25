@@ -978,7 +978,7 @@ async fn apply(
                 "Увольнение ждёт подтверждения",
                 &body,
                 "dismissal",
-                Some("cases"),
+                Some("sign"),
                 Some(&case),
             )
             .await?;
@@ -2668,20 +2668,57 @@ async fn office(db: &mut PgConnection, u: &User, path: &[&str], v: &V) -> Result
             done("Статус учебного узла изменён", &u.org)
         }
         ["tickets"] => {
+            let kind = field(v, "kind")?;
+            let subject = field(v, "subject")?;
             let id: String = scalar(
                 "insert into ticket(org,person,subject,kind) values($1,$2,$3,$4) returning id",
             )
             .bind(&u.org)
             .bind(&u.person)
-            .bind(field(v, "subject")?)
-            .bind(field(v, "kind")?)
-            .fetch_one(db)
+            .bind(subject)
+            .bind(kind)
+            .fetch_one(&mut *db)
+            .await?;
+            let body = format!("{kind} · {subject}");
+            emit_notice(
+                db,
+                &u.org,
+                None,
+                Some("it"),
+                "Новое обращение в поддержку",
+                &body,
+                "ticket",
+                Some("tickets"),
+                Some(&id),
+            )
             .await?;
             done("Обращение принято", &id)
         }
         ["tickets", id, "resolve"] => {
             u.allow(&["it"])?;
-            q("update ticket set result=$3,assignee=$4 where org=$1 and id=$2 and result is null and person<>$5 returning id").bind(&u.org).bind(id).bind(field(v,"result")?).bind(&u.login).bind(&u.person).fetch_one(db).await?;
+            let row = q("update ticket set result=$3,assignee=$4 where org=$1 and id=$2 and result is null and person<>$5 returning person, kind")
+                .bind(&u.org)
+                .bind(id)
+                .bind(field(v, "result")?)
+                .bind(&u.login)
+                .bind(&u.person)
+                .fetch_one(&mut *db)
+                .await?;
+            let author: String = row.get("person");
+            let kind: String = row.get("kind");
+            let body = format!("{kind} · Получен ответ поддержки");
+            emit_notice(
+                db,
+                &u.org,
+                Some(&author),
+                None,
+                "Ответ на обращение в поддержку",
+                &body,
+                "ticket",
+                Some("tickets"),
+                Some(id),
+            )
+            .await?;
             done("Обращение закрыто", id)
         }
         ["equipment"] => {

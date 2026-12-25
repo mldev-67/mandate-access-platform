@@ -46,7 +46,6 @@ const FILTER_OPTIONS: Array<['all' | NodeKind, string]> = [
   ['all', 'Все связи'],
   ['power', 'МЧД и документы'],
   ['system', 'Права и ИС'],
-  ['vpn', 'VPN'],
   ['seal', 'Печати'],
   ['cert', 'Личная ЭП'],
 ]
@@ -247,33 +246,7 @@ export function AuthorityGraphModal({
       })
     }
 
-    // 5. VPN и устройства
-    for (const dvc of data.devices
-      .filter((x) => x.name === employee.name || x.profile.includes(employee.number))
-      .slice(0, 3)) {
-      const closed = simulateDismissal || !!dvc.revoked || !dvc.connected
-      raw.push({
-        id: `vpn-${dvc.profile}`,
-        kind: 'vpn',
-        title: 'VPN-туннель',
-        subtitle: `${dvc.profile} · ${dvc.ip}`,
-        status: closed ? 'revoked' : 'active',
-        statusLabel: simulateDismissal
-          ? 'Отключён'
-          : dvc.revoked
-            ? 'Отозван'
-            : dvc.connected
-              ? 'Подключён'
-              : 'Офлайн',
-        details: [
-          ['Профиль', dvc.profile],
-          ['Внутренний адрес', dvc.ip || '—'],
-          ['Статус', closed ? 'Доступ к порталу ограничен' : 'Активный персональный ключ WireGuard'],
-        ],
-      })
-    }
-
-    // 6. Дело об увольнении (если есть или в симуляции)
+    // 5. Дело об увольнении (если есть или в симуляции)
     if (activeCase || simulateDismissal) {
       raw.push({
         id: 'dismissal-t8',

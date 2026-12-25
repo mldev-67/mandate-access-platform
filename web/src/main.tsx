@@ -268,9 +268,18 @@ function Portal({ user, onLock }: { user: User; onLock: () => void }) {
   const [oid, target, arg] = loc.pathname.slice(1).split('/')
   const org = user.orgs.find((o) => o.id === oid) ?? user.orgs[0]
   const isLegalClient = org.access === 'legal_client'
+  const allowedAssistant = org.role === 'employee' || org.role === 'manager'
   const baseNav: Tab[] = isLegalClient
     ? ['mandates']
-    : Array.from(new Set([...(navigation[org.role] ?? basic), 'structure', 'workspace', 'assistant']))
+    : Array.from(
+        new Set([
+          ...(navigation[org.role] ?? basic).filter((t) => allowedAssistant || t !== 'assistant'),
+          'structure',
+          'workspace',
+          'tickets',
+          ...(allowedAssistant ? (['assistant'] as Tab[]) : []),
+        ]),
+      )
   const nav: Tab[] =
     org.dataset === 'meridian' ? baseNav.filter((t) => t !== 'shipment') : baseNav
   const tab =
@@ -2479,21 +2488,36 @@ function Portal({ user, onLock }: { user: User; onLock: () => void }) {
           </>
         )
       }
-      case 'sign':
-        return (
-          <DirectorDashboard
-            org={org}
-            data={d}
-            busy={busy}
-            signingIssue={signingIssue}
-            name={name}
-            send={send}
-            confirm={confirm}
-            openPower={(id) => setPowerModalId(id)}
-            newMandate={newMandate}
-            goTab={(t) => go(t)}
-          />
+      case 'sign': {
+        const awaitingDirectorCases = d.cases.filter(
+          (c) => !c.cancelled && !c.correctedAt && c.stage === 'awaiting_director',
         )
+        return (
+          <>
+            <DirectorDashboard
+              org={org}
+              data={d}
+              busy={busy}
+              signingIssue={signingIssue}
+              name={name}
+              send={send}
+              confirm={confirm}
+              openPower={(id) => setPowerModalId(id)}
+              newMandate={newMandate}
+              goTab={(t) => go(t)}
+            />
+            {awaitingDirectorCases.length > 0 && (
+              <div style={{ marginTop: 18 }}>
+                <Panel title={`Увольнения на подтверждение · ${awaitingDirectorCases.length}`}>
+                  <div className="accordion-list">
+                    {awaitingDirectorCases.map((c) => dismissal(c, true))}
+                  </div>
+                </Panel>
+              </div>
+            )}
+          </>
+        )
+      }
       case 'cases': {
         const filteredCases = d.cases.filter((c) => {
           const emp = d.employees.find((e) => e.id === c.person)
@@ -3373,8 +3397,9 @@ function Portal({ user, onLock }: { user: User; onLock: () => void }) {
               showOrg={org.id === 'all'}
               onRead={readAlerts}
               onNavigate={(linkTab, linkId) => {
-                if (nav.includes(linkTab as Tab)) {
-                  go(linkTab as Tab, linkId ?? undefined)
+                const targetTab = linkTab === 'cases' && org.role === 'director' ? 'sign' : linkTab
+                if (nav.includes(targetTab as Tab)) {
+                  go(targetTab as Tab, linkId ?? undefined)
                 }
               }}
             />
