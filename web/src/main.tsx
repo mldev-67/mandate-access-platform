@@ -698,7 +698,7 @@ function Portal({ user, onLock }: { user: User; onLock: () => void }) {
               className={'sub-tab' + (empSubTab === 'active' ? ' active' : '')}
               onClick={() => setEmpSubTab('active')}
             >
-              В штате
+              Все сотрудники
             </button>
             <button
               type="button"
@@ -793,7 +793,7 @@ function Portal({ user, onLock }: { user: User; onLock: () => void }) {
                 setPage(1)
               }}
             >
-              <option value="all">Все сотрудники</option>
+              <option value="all">Все статусы</option>
               <option value="active">В штате</option>
               <option value="suspended">Приостановлены</option>
               <option value="fired">Уволены</option>
