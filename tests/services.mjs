@@ -57,8 +57,9 @@ try {
   if (process.env.EXPECT_MODEL)
     assert.equal(answer.engine, process.env.EXPECT_MODEL === 'off' ? 'Правила' : 'Qwen')
   const before = (await request(employee, 'dashboard'))[1].requests.length
-  await employee.getByRole('link', { name: 'Помощник' }).click()
-  await employee.getByPlaceholder(/Например, нужно подписать/).fill('Мне нужен складской журнал')
+  await employee.getByRole('link', { name: 'Н.И.К.А' }).click()
+  await employee.getByText('Привет! Я Н.И.К.А — ваш персональный ИИ-помощник. Чем могу помочь?', { exact: true }).waitFor()
+  await employee.getByRole('textbox', { name: 'Сообщение для ассистента Н.И.К.А' }).fill('Мне нужен складской журнал')
   await employee.getByRole('button', { name: 'Проверить полномочия' }).click()
   await employee.getByRole('button', { name: 'Запросить доступ' }).click({ timeout: 15000 })
   await employee.getByRole('dialog').getByText('Черновик запроса доступа').waitFor()

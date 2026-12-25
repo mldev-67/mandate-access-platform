@@ -55,6 +55,9 @@ export interface ReadAlertsRequest {
 export interface AssistantQueryResponse {
   answer: string
   engine: string
+  status?: string
+  query_type?: string
+  context_topic?: 'rights' | 'dismissal' | 'seals' | 'mchd' | null
   sources?: RagSource[]
 }
 
@@ -105,13 +108,14 @@ export class SeverApiClient {
     path: string,
     init: RequestInit = {},
     extraHeaders?: Record<string, string>,
+    timeoutMs = this.timeoutMs,
   ): Promise<T> {
     if (this.mode === 'demo') {
       throw new ApiError('Демо-режим работает локально без обращений к VPN.', 0, 'NETWORK')
     }
 
     const controller = new AbortController()
-    const timer = setTimeout(() => controller.abort(), this.timeoutMs)
+    const timer = setTimeout(() => controller.abort(), timeoutMs)
     const headers: Record<string, string> = {
       Accept: 'application/json',
       ...(init.body ? { 'Content-Type': 'application/json' } : {}),
@@ -138,6 +142,9 @@ export class SeverApiClient {
       return (await response.json()) as T
     } catch (err) {
       if (err instanceof ApiError) throw err
+      if (controller.signal.aborted) {
+        throw new ApiError('Истекло время ожидания ответа. Повторите запрос.', 0, 'NETWORK')
+      }
       throw new ApiError(
         'Нет связи с portal.sever.net. Проверьте корпоративный WireGuard VPN.',
         0,
@@ -256,13 +263,17 @@ export class SeverApiClient {
     )
   }
 
-  async askAssistant(orgId: string, text: string): Promise<AssistantQueryResponse> {
+  async askAssistant(
+    orgId: string, text: string, topic?: AssistantQueryResponse['context_topic'],
+  ): Promise<AssistantQueryResponse> {
     return this.request<AssistantQueryResponse>(
       `orgs/${encodeURIComponent(orgId)}/assistant`,
       {
         method: 'POST',
-        body: JSON.stringify({ text, mode: 'qa' }),
+        body: JSON.stringify({ text, mode: 'qa', context_topic: topic ?? undefined }),
       },
+      undefined,
+      Math.max(this.timeoutMs, 40000),
     )
   }
 

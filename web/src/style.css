@@ -1065,6 +1065,8 @@ form .actions { margin-top: 6px; justify-content: flex-end }
   flex-shrink: 0;
 }
 .bell-list {
+  flex: 1 1 auto;
+  min-height: 0;
   overflow-y: auto;
   overscroll-behavior: contain;
   display: flex;
@@ -1072,13 +1074,14 @@ form .actions { margin-top: 6px; justify-content: flex-end }
 }
 .bell-item {
   position: relative;
+  flex: 0 0 auto;
   width: 100%;
   display: flex;
   align-items: flex-start;
   justify-content: flex-start;
   gap: 10px;
   padding: 12px 15px;
-  min-height: 0;
+  min-height: auto;
   border: 0;
   border-bottom: 1px solid var(--line);
   border-radius: 0;

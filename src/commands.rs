@@ -703,13 +703,26 @@ async fn apply(
         }
         ["cases", id, "confirm-security"] => {
             u.allow(&["security"])?;
-            let row = q("SELECT person, director_approved_at FROM dismissal
-                  WHERE org=$1 AND id=$2 AND cancelled IS NULL AND corrected IS NULL
-                  FOR UPDATE")
+            let row = q(
+                "SELECT person, director_approved_at, cancelled, corrected FROM dismissal
+                  WHERE org=$1 AND id=$2
+                  FOR UPDATE",
+            )
             .bind(org)
             .bind(id)
-            .fetch_one(&mut *db)
-            .await?;
+            .fetch_optional(&mut *db)
+            .await?
+            .ok_or(Error(404, "Дело об увольнении не найдено"))?;
+            let cancelled: Option<chrono::DateTime<Utc>> = row.get("cancelled");
+            let corrected: Option<chrono::DateTime<Utc>> = row.get("corrected");
+            require(
+                cancelled.is_none(),
+                Error(409, "Увольнение отменено и не требует подтверждения ИБ"),
+            )?;
+            require(
+                corrected.is_none(),
+                Error(409, "Дело уже скорректировано и перенесено в архив"),
+            )?;
             let approved: Option<chrono::DateTime<Utc>> = row.get("director_approved_at");
             require(
                 approved.is_some(),

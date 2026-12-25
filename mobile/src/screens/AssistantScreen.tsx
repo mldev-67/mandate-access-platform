@@ -12,7 +12,7 @@ import {
 } from 'react-native'
 import { Ionicons } from '@expo/vector-icons'
 import { useApp } from '../context/AppContext'
-import { NIKA_UPD_SOURCES } from '../data/mock'
+import type { AssistantQueryResponse } from '../api/client'
 import { radii, spacing, typography } from '../theme/tokens'
 import {
   collectDedupSources,
@@ -22,7 +22,7 @@ import {
 import { AppButton, Badge } from '../components/ui'
 
 const STARTER_GREETING =
-  'Привет, я Н.И.К.А - твой Нейросетевой Интеллектуальный Корпоративный Ассистент'
+  'Привет! Я Н.И.К.А — ваш персональный ИИ-помощник. Чем могу помочь?'
 
 const UPD_PROMPT = 'Хочу подписывать УПД. Что мне делать?'
 
@@ -37,67 +37,54 @@ function nowTime(): string {
   return new Date().toLocaleTimeString('ru-RU', { hour: '2-digit', minute: '2-digit' })
 }
 
-function buildDemoReply(query: string): { text: string; sources?: ChatMessage['sources'] } {
-  const q = query.toLowerCase()
-  if (q.includes('упд') || q.includes('счёт') || q.includes('счет') || q.includes('подписывать')) {
-    return {
-      text: stripTechIds(
-        'Чтобы подписывать УПД от имени компании:\n\n' +
-          '1. Проверьте, что у вас есть действующая личная УКЭП.\n' +
-          '2. В разделе «МЧД и заявки» создайте новую заявку на полномочия «Подписание УПД и актов выполненных работ».\n' +
-          '3. Дождитесь согласования руководителя отдела (с комментарием), правовой проверки юристом (карточка holderInfo без ИНН/СНИЛС) и подписи директора.\n' +
-          '4. После получения квитанции ФНС доверенность автоматически появится в архиве.',
-      ),
-      sources: NIKA_UPD_SOURCES,
-    }
-  }
-  if (q.includes('перевыпуск') || q.includes('перевыпустить')) {
-    return {
-      text: 'Перевыпуск действующей МЧД запрещён регламентом холдинга. Если изменились полномочия или срок, оформите новую заявку в разделе «МЧД и заявки».',
-    }
-  }
-  if (q.includes('печат')) {
-    return {
-      text: 'Учёт физических печатей проходит 4 этапа: «В юротделе» → «Выдана» → «Принята кадрами — ждёт юриста» → «В юротделе» (или «Расхождение» при несовпадении оттиска).',
-    }
-  }
-  if (q.includes('маршрут') || q.includes('мчд')) {
-    return {
-      text: 'Актуальный маршрут МЧД: Сотрудник → Руководитель отдела → Юрист → Директор → ФНС → Архив. Единый отдел ИБ в маршруте МЧД не участвует.',
-    }
-  }
-  return {
-    text: stripTechIds(
-      `Я приняла ваш вопрос: «${query}». Для точной инструкции по полномочиям попробуйте сценарий по УПД или откройте раздел «МЧД и заявки».`,
-    ),
-    sources: NIKA_UPD_SOURCES.slice(0, 1),
-  }
+function initialMessages(): ChatMessage[] {
+  return [{ id: 'starter', role: 'assistant', mode: 'greeting', text: STARTER_GREETING, time: nowTime() }]
 }
 
 export function AssistantScreen() {
-  const { palette, appMode, apiClient, selectedOrg, availableOrgs, showToast } = useApp()
-  const [messages, setMessages] = useState<ChatMessage[]>([
-    {
-      id: 'starter',
-      role: 'assistant',
-      mode: 'greeting',
-      text: STARTER_GREETING,
-      engine: 'Н.И.К.А',
-      time: nowTime(),
-    },
-  ])
+  const { session, appMode, selectedOrg, availableOrgs } = useApp()
+  const orgId = selectedOrg === 'all' ? availableOrgs[0]?.id : selectedOrg
+  return (
+    <Dialogue
+      key={JSON.stringify([session?.login, appMode, selectedOrg, orgId])}
+      orgId={orgId}
+    />
+  )
+}
+
+function Dialogue({ orgId }: { orgId?: string }) {
+  const { palette, appMode, apiClient, showToast } = useApp()
+  const live = appMode === 'live' && !!orgId
+  const [messages, setMessages] = useState<ChatMessage[]>(initialMessages)
+  const topicRef = useRef<AssistantQueryResponse['context_topic']>(null)
+  const pendingRef = useRef<symbol | null>(null)
   const [input, setInput] = useState('')
   const [busy, setBusy] = useState(false)
   const scrollRef = useRef<ScrollView>(null)
   const seqRef = useRef(1)
 
   useEffect(() => {
-    setTimeout(() => scrollRef.current?.scrollToEnd({ animated: true }), 80)
+    const timer = setTimeout(() => scrollRef.current?.scrollToEnd({ animated: true }), 80)
+    return () => clearTimeout(timer)
   }, [messages.length, busy])
+
+  useEffect(() => () => { pendingRef.current = null }, [])
+
+  function reset() {
+    pendingRef.current = null
+    topicRef.current = null
+    setBusy(false)
+    setInput('')
+    setMessages(initialMessages())
+  }
 
   const sendMessage = async (raw: string) => {
     const query = raw.trim()
-    if (query.length < 2 || busy) return
+    if (!live || !orgId || !query || pendingRef.current) return
+    const request = Symbol()
+    pendingRef.current = request
+    const previous = topicRef.current
+    topicRef.current = null
     setInput('')
 
     const userMsg: ChatMessage = {
@@ -111,55 +98,31 @@ export function AssistantScreen() {
     setBusy(true)
 
     try {
-      const targetOrgId =
-        selectedOrg === 'all' ? (availableOrgs[0]?.id ?? 'ao-sm') : selectedOrg
-      if (appMode === 'live') {
-        const res = await apiClient.askAssistant(targetOrgId, query)
-        setMessages((prev) => [
-          ...prev,
-          {
-            id: `m-${seqRef.current++}`,
-            role: 'assistant',
-            mode: 'qa',
-            text: stripTechIds(res.answer),
-            engine: stripTechIds(res.engine) || 'Н.И.К.А',
-            sources: res.sources,
-            time: nowTime(),
-          },
-        ])
-      } else {
-        await new Promise((resolve) => setTimeout(resolve, 260))
-        const demo = buildDemoReply(query)
-        setMessages((prev) => [
-          ...prev,
-          {
-            id: `m-${seqRef.current++}`,
-            role: 'assistant',
-            mode: 'qa',
-            text: demo.text,
-            engine: 'Н.И.К.А',
-            sources: demo.sources,
-            time: nowTime(),
-          },
-        ])
+      const res = await apiClient.askAssistant(orgId, query, previous)
+      if (pendingRef.current !== request) return
+      const answer = stripTechIds(res.answer)
+      if (!answer) throw Error('Н.И.К.А вернула пустой ответ. Повторите запрос.')
+      const reference = res.query_type === 'knowledge' && res.status === 'ok'
+      const mixed = res.query_type === 'combined' && res.status === 'partial'
+      topicRef.current = reference ? res.context_topic ?? null : null
+      const reply: ChatMessage = {
+        id: 'm-' + seqRef.current++, role: 'assistant', mode: 'qa', text: answer,
+        sources: reference || mixed ? res.sources : undefined, time: nowTime(),
       }
+      setMessages((prev) => [...prev, reply])
     } catch (err) {
-      setMessages((prev) => [
-        ...prev,
-        {
-          id: `m-${seqRef.current++}`,
-          role: 'assistant',
-          mode: 'error',
-          text:
-            err instanceof Error
-              ? stripTechIds(err.message)
-              : 'Не удалось получить ответ от ассистента.',
-          engine: 'Н.И.К.А',
-          time: nowTime(),
-        },
-      ])
+      if (pendingRef.current !== request) return
+      const failure: ChatMessage = {
+        id: 'm-' + seqRef.current++, role: 'assistant', mode: 'error',
+        text: err instanceof Error ? stripTechIds(err.message) : 'Не удалось получить ответ от Н.И.К.А.',
+        time: nowTime(),
+      }
+      setMessages((prev) => [...prev, failure])
     } finally {
-      setBusy(false)
+      if (pendingRef.current === request) {
+        pendingRef.current = null
+        setBusy(false)
+      }
     }
   }
 
@@ -182,13 +145,21 @@ export function AssistantScreen() {
             Корпоративный ассистент по МЧД, УПД и регламентам
           </Text>
         </View>
-        <Badge
-          label={appMode === 'live' ? 'Live RAG' : 'Демо'}
-          tone={appMode === 'live' ? 'ok' : 'info'}
-        />
+        {live ? (
+          <AppButton label="Новый диалог" variant="ghost" onPress={reset} />
+        ) : (
+          <Badge label={appMode === 'demo' ? 'Демо' : 'Нет организации'} tone="info" />
+        )}
       </View>
 
-      <ScrollView
+      {!live && (
+        <Text style={{ color: palette.subtle, padding: spacing.lg }}>
+          {appMode === 'demo'
+            ? 'В деморежиме чат отключён. Для общения с Н.И.К.А войдите в режиме «Реальный API».'
+            : 'Выберите организацию для работы с Н.И.К.А.'}
+        </Text>
+      )}
+      {live && <ScrollView
         horizontal
         showsHorizontalScrollIndicator={false}
         style={styles.chipsScroll}
@@ -197,6 +168,7 @@ export function AssistantScreen() {
         {QUICK_PROMPTS.map((prompt) => (
           <Pressable
             key={prompt}
+            disabled={busy}
             onPress={() => void sendMessage(prompt)}
             style={[
               styles.chip,
@@ -206,7 +178,7 @@ export function AssistantScreen() {
             <Text style={[styles.chipText, { color: palette.link }]}>{prompt}</Text>
           </Pressable>
         ))}
-      </ScrollView>
+      </ScrollView>}
 
       <ScrollView
         ref={scrollRef}
@@ -238,7 +210,7 @@ export function AssistantScreen() {
               {!isUser && (
                 <View style={styles.bubbleMeta}>
                   <Text style={[styles.engine, { color: palette.link }]}>
-                    {msg.engine ?? 'Н.И.К.А'}
+                    Н.И.К.А
                   </Text>
                   <Text style={[styles.time, { color: palette.quiet }]}>{msg.time}</Text>
                 </View>
@@ -343,13 +315,14 @@ export function AssistantScreen() {
             },
           ]}
           multiline
-          maxLength={600}
+          editable={live && !busy}
+          maxLength={2000}
         />
         <AppButton
           label="Отправить"
           icon="send-outline"
           variant="primary"
-          disabled={busy || input.trim().length < 2}
+          disabled={!live || busy || !input.trim()}
           onPress={() => void sendMessage(input)}
         />
       </View>

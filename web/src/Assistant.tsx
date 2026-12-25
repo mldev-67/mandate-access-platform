@@ -11,13 +11,14 @@ import { after, api, date, expiry, status, type Data, type Form, type Person } f
 import { Badge, Item } from './ui'
 
 const STARTER_GREETING =
-  'Привет, я Н.И.К.А - твой Нейросетевой Интеллектуальный Корпоративный Ассистент'
+  'Привет! Я Н.И.К.А — ваш персональный ИИ-помощник. Чем могу помочь?'
 
 const options = {
   contract: 'Подписать договор поставки',
   receipt: 'Получить товар по накладной',
   journal: 'Открыть складской журнал',
   approval: 'Согласовать закупку',
+  upd: 'Подписание УПД',
   unknown: 'Уточните задачу',
 }
 type Topic = keyof typeof options
@@ -47,7 +48,7 @@ type ChatMessage = {
   role: 'user' | 'assistant'
   mode: 'greeting' | 'qa' | 'topic' | 'error'
   text: string
-  engine?: string
+  showMandates?: boolean
   topic?: Topic
   reason?: string
   sources?: RagSource[]
@@ -65,9 +66,22 @@ type Props = {
 
 type AssistantResponse = {
   topic?: Topic
-  engine?: string
+  query_type?: string
+  status?: string
+  context_topic?: 'rights' | 'dismissal' | 'seals' | 'mchd' | null
+  guidance?: { nextStep?: string; route?: string; hasMatchingPower?: boolean }
   answer?: string
   sources?: RagSource[]
+}
+
+function wantsMandates(query: string) {
+  const q = query.toLowerCase().replace(/ё/g, 'е')
+  if (/(?:не хочу|не нужно|не надо|не открыв|не оформ|отзыв|отозв|аннулир|отмен|увол)/u.test(q)) return false
+  return (
+    /(?:оформ|подат|подач|созда|запроси|получи|откры|перей|где найти).{0,55}(?:мчд|доверенност)/u.test(q) ||
+    /(?:мчд|доверенност).{0,35}(?:как оформить|как получить|подать заявку)/u.test(q) ||
+    /подпис[а-я]*\s+упд(?:\s|[.?!,]|$)/u.test(q)
+  )
 }
 
 const UPD_QA_PROMPT = 'Хочу подписывать УПД. Что мне делать?'
@@ -177,7 +191,6 @@ function initialMessages(): ChatMessage[] {
       role: 'assistant',
       mode: 'greeting',
       text: STARTER_GREETING,
-      engine: 'Н.И.К.А',
       time: nowLabel(),
     },
   ]
@@ -187,7 +200,8 @@ export function Assistant({ d, self, confirm, org, csrf, onOpenTab }: Props) {
   const [messages, setMessages] = useState<ChatMessage[]>(() => initialMessages())
   const [text, setText] = useState('')
   const [busy, setBusy] = useState(false)
-  const [error, setError] = useState('')
+  const topicRef = useRef<AssistantResponse['context_topic']>(null)
+  const pendingRef = useRef<AbortController | null>(null)
   const seqRef = useRef(1)
   const endRef = useRef<HTMLDivElement>(null)
   const inputRef = useRef<HTMLTextAreaElement>(null)
@@ -198,15 +212,28 @@ export function Assistant({ d, self, confirm, org, csrf, onOpenTab }: Props) {
     endRef.current?.scrollIntoView({ behavior: 'smooth', block: 'end' })
   }, [messages.length, busy])
 
-  useEffect(() => {
+  useEffect(() => () => {
+    pendingRef.current?.abort()
+    pendingRef.current = null
+  }, [])
+
+  function resetChat() {
+    pendingRef.current?.abort()
+    pendingRef.current = null
+    topicRef.current = null
+    setText('')
+    setBusy(false)
     setMessages(initialMessages())
-    setError('')
-  }, [org])
+  }
 
   async function sendMessage(rawText: string, mode: 'qa' | 'topic' = 'qa') {
     const query = rawText.trim()
-    if (query.length < 3 || busy) return
-    setError('')
+    if (!query || pendingRef.current || (mode === 'topic' && (query.length < 3 || query.length > 220))) return
+    const controller = new AbortController()
+    pendingRef.current = controller
+    const timeout = setTimeout(() => controller.abort(), 40000)
+    const previous = mode === 'qa' ? topicRef.current : null
+    topicRef.current = null
     setText('')
 
     const userMsg: ChatMessage = {
@@ -223,75 +250,68 @@ export function Assistant({ d, self, confirm, org, csrf, onOpenTab }: Props) {
       const res = await fetch(api + 'orgs/' + encodeURIComponent(org) + '/assistant', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': csrf },
-        body: JSON.stringify({ text: query, mode }),
-        signal: AbortSignal.timeout(25000),
+        body: JSON.stringify({ text: query, mode, context_topic: previous ?? undefined }),
+        signal: controller.signal,
       })
       if (!res.ok) {
         const body = (await res.json().catch(() => ({}))) as { message?: string }
         throw Error(body.message || '')
       }
       const payload = (await res.json()) as AssistantResponse
-      const cleanAnswer = stripTechIds(payload.answer)
-      const resolvedTopic: Topic =
-        payload.topic && payload.topic in options ? payload.topic : 'unknown'
-
-      const botMsg: ChatMessage =
-        mode === 'topic' || !cleanAnswer
-          ? {
-              id: nextId(),
-              role: 'assistant',
-              mode: 'topic',
-              text: cleanAnswer || options[resolvedTopic],
-              engine: stripTechIds(payload.engine) || 'Н.И.К.А',
-              topic: resolvedTopic,
-              reason: query,
-              sources: payload.sources,
-              time: nowLabel(),
-            }
-          : {
-              id: nextId(),
-              role: 'assistant',
-              mode: 'qa',
-              text: cleanAnswer,
-              engine: stripTechIds(payload.engine) || 'Н.И.К.А',
-              topic: payload.topic,
-              reason: query,
-              sources: payload.sources,
-              time: nowLabel(),
-            }
-
+      if (pendingRef.current !== controller || controller.signal.aborted) return
+      const isCheck = mode === 'topic'
+      const answer = stripTechIds(payload.answer)
+      if (!isCheck && !answer) throw Error('Н.И.К.А вернула пустой ответ. Повторите запрос.')
+      const ok = payload.status === 'ok'
+      const reference = !isCheck && ok && payload.query_type === 'knowledge'
+      const mixed = !isCheck && payload.status === 'partial' && payload.query_type === 'combined'
+      topicRef.current = reference ? payload.context_topic ?? null : null
+      const topic = payload.topic && Object.hasOwn(options, payload.topic) ? payload.topic : 'unknown'
+      const upd = isCheck && topic === 'upd' ? payload.guidance : undefined
+      const sources = reference || mixed ? payload.sources : undefined
+      const botMsg: ChatMessage = {
+        id: nextId(),
+        role: 'assistant',
+        mode: isCheck ? 'topic' : 'qa',
+        text: isCheck
+          ? [upd?.nextStep, upd?.route && 'Маршрут согласования — ' + upd.route].filter(Boolean).join('\n')
+          : answer,
+        topic: isCheck ? topic : undefined,
+        reason: query,
+        showMandates: isCheck
+          ? !!upd && upd.hasMatchingPower === false
+          : reference && !!sources?.length && wantsMandates(query),
+        sources,
+        time: nowLabel(),
+      }
       setMessages((prev) => [...prev, botMsg])
     } catch (e) {
-      const errMsg =
-        e instanceof Error && e.message
-          ? stripTechIds(e.message)
-          : 'Не удалось получить ответ. Попробуйте переформулировать запрос или выберите задачу из списка.'
-      setError(errMsg)
-      setMessages((prev) => [
-        ...prev,
-        {
-          id: nextId(),
-          role: 'assistant',
-          mode: 'error',
-          text: errMsg,
-          engine: 'Н.И.К.А',
-          time: nowLabel(),
-        },
-      ])
+      if (pendingRef.current !== controller) return
+      const errMsg = controller.signal.aborted
+        ? 'Н.И.К.А не успела ответить. Попробуйте ещё раз.'
+        : (e instanceof Error && stripTechIds(e.message)) || 'Не удалось получить ответ. Повторите запрос.'
+      const failure: ChatMessage = {
+        id: nextId(), role: 'assistant', mode: 'error', text: errMsg, time: nowLabel(),
+      }
+      setMessages((prev) => [...prev, failure])
     } finally {
-      setBusy(false)
-      inputRef.current?.focus()
+      clearTimeout(timeout)
+      if (pendingRef.current === controller) {
+        pendingRef.current = null
+        setBusy(false)
+        inputRef.current?.focus()
+      }
     }
   }
 
   function handleQuickChip(chip: (typeof QUICK_CHIPS)[number]) {
-    if (busy) return
+    if (busy || pendingRef.current) return
     if (chip.kind === 'qa') {
       void sendMessage(chip.label, 'qa')
       return
     }
     const topic = chip.topic || 'unknown'
-    setError('')
+    topicRef.current = null
     setMessages((prev) => [
       ...prev,
       {
@@ -306,7 +326,6 @@ export function Assistant({ d, self, confirm, org, csrf, onOpenTab }: Props) {
         role: 'assistant',
         mode: 'topic',
         text: options[topic],
-        engine: 'Проверка полномочий',
         topic,
         reason: chip.label,
         time: nowLabel(),
@@ -505,16 +524,13 @@ export function Assistant({ d, self, confirm, org, csrf, onOpenTab }: Props) {
         <div style={{ minWidth: 0 }}>
           <h2 style={{ fontSize: 18, margin: 0, color: 'var(--text)' }}>Н.И.К.А</h2>
           <small style={{ color: 'var(--subtle)' }}>
-            Нейросетевой Интеллектуальный Корпоративный Ассистент · {self.name} · {self.dept}
+            Нейросетевой Интеллектуальный Корпоративный Ассистент
           </small>
         </div>
         <button
           type="button"
-          disabled={busy || messages.length <= 1}
-          onClick={() => {
-            setMessages(initialMessages())
-            setError('')
-          }}
+          disabled={messages.length <= 1 && !text}
+          onClick={resetChat}
           style={{ minHeight: 34, padding: '6px 12px', fontSize: 13 }}
         >
           <FontAwesomeIcon icon={faRotateLeft} />
@@ -539,8 +555,6 @@ export function Assistant({ d, self, confirm, org, csrf, onOpenTab }: Props) {
         {messages.map((m) => {
           const isUser = m.role === 'user'
           const dedupSources = !isUser ? collectSources(m.sources) : []
-          const mentionsMchdOrUpd =
-            !isUser && m.mode === 'qa' && /(?:\bупд\b|\bмчд\b|доверенност)/i.test(m.text)
 
           return (
             <div
@@ -590,7 +604,7 @@ export function Assistant({ d, self, confirm, org, csrf, onOpenTab }: Props) {
                       fontWeight: 700,
                     }}
                   >
-                    {isUser ? 'Вы' : m.engine || 'Н.И.К.А'}
+                    {isUser ? 'Вы' : m.mode === 'topic' ? 'Проверка полномочий' : 'Н.И.К.А'}
                   </strong>
                   <span>{m.time}</span>
                 </div>
@@ -606,7 +620,11 @@ export function Assistant({ d, self, confirm, org, csrf, onOpenTab }: Props) {
                         paddingTop: 8,
                       }}
                     >
-                      {renderTopicCard(m.topic, m.reason || m.text)}
+                      {m.topic === 'upd' ? (
+                        <p style={{ margin: 0, whiteSpace: 'pre-wrap' }}>
+                          {m.text || 'Не удалось проверить полномочия на подписание УПД.'}
+                        </p>
+                      ) : renderTopicCard(m.topic, m.reason || m.text)}
                     </div>
                   </>
                 ) : (
@@ -622,7 +640,7 @@ export function Assistant({ d, self, confirm, org, csrf, onOpenTab }: Props) {
                   </p>
                 )}
 
-                {mentionsMchdOrUpd && onOpenTab && (
+                {m.showMandates && onOpenTab && (
                   <div className="actions" style={{ marginTop: 2 }}>
                     <button
                       type="button"
@@ -775,12 +793,12 @@ export function Assistant({ d, self, confirm, org, csrf, onOpenTab }: Props) {
             ref={inputRef}
             aria-label="Сообщение для ассистента Н.И.К.А"
             rows={1}
-            maxLength={500}
+            maxLength={2000}
             value={text}
             disabled={busy}
             onChange={(e) => setText(e.target.value)}
             onKeyDown={(e) => {
-              if (e.key === 'Enter' && !e.shiftKey) {
+              if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {
                 e.preventDefault()
                 void sendMessage(text, 'qa')
               }
@@ -799,7 +817,7 @@ export function Assistant({ d, self, confirm, org, csrf, onOpenTab }: Props) {
           <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
             <button
               type="button"
-              disabled={busy || text.trim().length < 3}
+              disabled={busy || text.trim().length < 3 || text.trim().length > 220}
               onClick={() => void sendMessage(text, 'topic')}
               style={{ minHeight: 44, fontSize: 13.5 }}
             >
@@ -809,7 +827,7 @@ export function Assistant({ d, self, confirm, org, csrf, onOpenTab }: Props) {
             <button
               type="submit"
               className="primary"
-              disabled={busy || text.trim().length < 3}
+              disabled={busy || !text.trim()}
               style={{ minHeight: 44, paddingInline: 18 }}
             >
               <FontAwesomeIcon icon={faPaperPlane} />
@@ -819,14 +837,8 @@ export function Assistant({ d, self, confirm, org, csrf, onOpenTab }: Props) {
         </div>
         <div style={{ display: 'flex', justifyContent: 'space-between', gap: 10, flexWrap: 'wrap' }}>
           <small style={{ color: 'var(--quiet)', fontSize: 12 }}>
-            Не вводите персональные данные (ФИО, ИНН, СНИЛС, пароли). Н.И.К.А отвечает по регламентам
-            и готовит черновики.
+            Не вводите ФИО, ИНН, СНИЛС и пароли. Для проверки своих данных нажмите «Проверить полномочия».
           </small>
-          {error && (
-            <small role="alert" style={{ color: 'var(--red)', fontSize: 12 }}>
-              {error}
-            </small>
-          )}
         </div>
       </form>
     </section>

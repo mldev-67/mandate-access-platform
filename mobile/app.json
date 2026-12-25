@@ -29,6 +29,9 @@
     "extra": {
       "apiBaseUrl": "https://portal.sever.net/api/v1/",
       "portalHost": "portal.sever.net"
-    }
+    },
+    "plugins": [
+      "expo-asset"
+    ]
   }
 }

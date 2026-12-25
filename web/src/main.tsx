@@ -87,7 +87,7 @@ const tabs = {
   dashboard: ['Дашборд', faChartPie],
   structure: ['Структура компании', faSitemap],
   workspace: ['Общение и файлы', faEnvelope],
-  assistant: ['Помощник', faWandMagicSparkles],
+  assistant: ['Н.И.К.А', faWandMagicSparkles],
   team: ['Моя команда', faPeopleGroup],
   accounts: ['Учётные записи', faUsersGear],
   database: ['База данных', faDatabase],
@@ -117,7 +117,7 @@ const navigation: Record<string, Tab[]> = {
   hr: ['dashboard', 'employees', 'seals', 'cases', 'powers', 'mandates'],
   director: ['sign', 'powers', 'mandates', 'shipment'],
   security: ['control', 'me', 'access', 'devices', 'employees', 'powers', 'seals', 'cases', 'events', 'archive', 'mandates'],
-  it: ['tickets', 'equipment', 'mandates'],
+  it: ['tickets', 'mandates'],
   legal: ['mandates', 'seals', 'archive'],
   employee: basic,
   warehouse: [...basic, 'shipment'],
@@ -2108,13 +2108,13 @@ function Portal({ user, onLock }: { user: User; onLock: () => void }) {
       case 'assistant':
         return (
           <Assistant
-            key={org.homeOrg ?? org.id}
+            key={JSON.stringify([org.id, org.homeOrg, user.login, self.id])}
             org={org.homeOrg ?? org.id}
             csrf={user.csrf}
             d={d}
             self={self}
             confirm={confirm}
-            onOpenTab={(t) => go(t as Tab)}
+            onOpenTab={nav.includes('mandates') ? (t) => go(t as Tab) : undefined}
           />
         )
       case 'archive':
@@ -2761,7 +2761,7 @@ function Portal({ user, onLock }: { user: User; onLock: () => void }) {
               })
               const matchedTaskIds = new Set<string>()
               const caseBlocks = d.cases
-                .filter((c) => !c.cancelled)
+                .filter((c) => !c.cancelled && !c.correctedAt)
                 .map((c) => {
                   const emp = d.employees.find((e) => e.id === c.person)
                   const cTasks = d.tasks.filter(

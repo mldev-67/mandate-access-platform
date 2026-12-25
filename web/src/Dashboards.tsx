@@ -61,24 +61,10 @@ function KpiTabs<T extends string>({
   )
 }
 
-function QuickLinks({
-  links,
-}: {
+function QuickLinks(_props: {
   links: { label: string; onClick: () => void }[]
 }) {
-  if (!links.length) return null
-  return (
-    <section className="cmd-shortcuts">
-      <small>Быстрые переходы в разделы:</small>
-      <div className="cmd-shortcuts-btns">
-        {links.map((l) => (
-          <button key={l.label} type="button" onClick={l.onClick}>
-            {l.label}
-          </button>
-        ))}
-      </div>
-    </section>
-  )
+  return null
 }
 
 function badgeToneForPower(p: Power): 'ok' | 'warn' | 'bad' | 'neutral' | undefined {

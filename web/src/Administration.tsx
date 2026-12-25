@@ -503,11 +503,14 @@ export function VpnInvites({ org, csrf }: { org: string; csrf: string }) {
 
   return (
     <Panel title="Выдача VPN-ключей (одноразовый код)">
-      <form className="grid" onSubmit={issue} style={{ gap: '8px', marginBottom: '12px' }}>
-        <small>
+      <form
+        onSubmit={issue}
+        style={{ display: 'flex', flexDirection: 'column', gap: '12px', marginBottom: '16px' }}
+      >
+        <p style={{ margin: 0, fontSize: '13px', lineHeight: 1.45, color: 'var(--subtle)' }}>
           Приватный ключ создаётся прямо в приложении «Север VPN» на ПК сотрудника. На сервер попадает только открытый ключ.
-        </small>
-        <div className="bar tools" style={{ flexWrap: 'wrap', gap: '8px' }}>
+        </p>
+        <div style={{ display: 'flex', flexWrap: 'wrap', gap: '8px', alignItems: 'center' }}>
           <input
             type="text"
             placeholder="Логин сотрудника (например, pl_hr)"

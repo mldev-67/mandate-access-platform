@@ -1,8 +1,8 @@
 use super::*;
 use std::time::Duration;
 
-// The model can only select a topic. It never sees the directory, account,
-// permissions or session and cannot call portal commands.
+// The optional intent model only selects a topic. The separate Q&A endpoint
+// receives a question and an optional topic, never a portal account or history.
 const TOPICS: [&str; 5] = ["contract", "journal", "receipt", "approval", "unknown"];
 
 const SYSTEM_PROMPT: &str = "Ты классификатор тем корпоративного портала. \
@@ -61,6 +61,10 @@ async fn infer(text: &str) -> Option<String> {
         .map(|s| s.trim().to_string())
         .filter(|s| !s.is_empty())
         .unwrap_or_else(|| "http://assistant:8080/completion".to_string());
+    // A reference assistant is not a one-word intent classifier.
+    if url.trim_end_matches('/').ends_with("/api/v1/chat") {
+        return None;
+    }
     let model = std::env::var("ASSISTANT_MODEL")
         .ok()
         .map(|s| s.trim().to_string())
@@ -95,16 +99,7 @@ async fn infer(text: &str) -> Option<String> {
 {text} ->"
     );
 
-    let (body, mode) = if url.ends_with("/api/v1/chat") {
-        (
-            json!({
-                "question": format!(
-                    "Ответь строго одним словом из списка contract, journal, receipt, approval, unknown. {text}"
-                )
-            }),
-            "rag_chat",
-        )
-    } else if url.ends_with("/v1/chat/completions") {
+    let (body, mode) = if url.ends_with("/v1/chat/completions") {
         let mut obj = json!({
             "temperature": 0,
             "max_tokens": 12,
@@ -166,7 +161,6 @@ async fn infer(text: &str) -> Option<String> {
         .ok()?;
 
     let raw = match mode {
-        "rag_chat" => payload["answer"].as_str(),
         "openai" => payload["choices"][0]["message"]["content"].as_str(),
         "ollama_chat" => payload["message"]["content"].as_str(),
         "ollama_gen" => payload["response"].as_str(),
@@ -176,57 +170,32 @@ async fn infer(text: &str) -> Option<String> {
 }
 
 struct UserContext {
-    role: String,
-    org_title: String,
     active_scopes: Vec<String>,
     cert_until: Option<NaiveDate>,
     has_manager: bool,
 }
 
-fn role_label(role: &str) -> &'static str {
-    match role {
-        "employee" => "Сотрудник",
-        "manager" => "Руководитель отдела",
-        "legal" => "Юрист",
-        "director" => "Директор",
-        "hr" => "Кадры",
-        "security" => "Информационная безопасность",
-        "it" => "ИТ-поддержка",
-        "sysadmin" => "Системный администратор",
-        "dba" => "Администратор БД",
-        "audit" => "Аудитор",
-        "warehouse" => "Кладовщик",
-        "accountant" => "Бухгалтер",
-        "receiver" => "Приёмщик",
-        _ => "Сотрудник",
-    }
-}
-
 fn is_upd_scenario(text: &str) -> bool {
     let lower = text.to_lowercase();
-    if lower.contains("упд") {
-        return true;
-    }
-    lower.contains("подпис")
-        && ["документ", "мчд", "полномоч", "право", "могу"]
-            .iter()
-            .any(|k| lower.contains(k))
+    lower
+        .split(|c: char| !c.is_alphanumeric())
+        .any(|w| w == "упд")
+        && lower.contains("подпис")
 }
 
 fn has_upd_scope(scopes: &[String]) -> bool {
-    scopes.iter().any(|s| {
-        let l = s.to_lowercase();
-        l.contains("упд") || l.contains("договор") || l.contains("акт")
+    scopes.iter().any(|scope| {
+        let lower = scope.to_lowercase();
+        lower.contains("подпис")
+            && lower
+                .split(|c: char| !c.is_alphanumeric())
+                .any(|w| w == "упд")
     })
 }
 
 async fn build_user_context(pool: &PgPool, u: &User) -> Result<UserContext> {
     let mut tx = pool.begin().await?;
     tenant(&mut tx, &u.org).await?;
-    let org_title: String = scalar("SELECT title FROM org WHERE id=$1")
-        .bind(&u.org)
-        .fetch_one(&mut *tx)
-        .await?;
     let cert_until: Option<NaiveDate> = scalar("SELECT cert FROM employed WHERE org=$1 AND id=$2")
         .bind(&u.org)
         .bind(&u.person)
@@ -235,52 +204,31 @@ async fn build_user_context(pool: &PgPool, u: &User) -> Result<UserContext> {
         .flatten();
     let active_scopes: Vec<String> = scalar(
         "SELECT scope FROM power
-          WHERE org=$1 AND person=$2 AND status='active' AND until_date>=current_date
+          WHERE org=$1 AND person=$2 AND status='active' AND until_date>=current_date AND receipt IS NOT NULL
           ORDER BY created DESC",
     )
     .bind(&u.org)
     .bind(&u.person)
     .fetch_all(&mut *tx)
     .await?;
-    let has_manager: bool =
-        scalar("SELECT EXISTS(SELECT FROM employee_supervisor WHERE org=$1 AND person=$2)")
-            .bind(&u.org)
-            .bind(&u.person)
-            .fetch_one(&mut *tx)
-            .await?;
+    let bypass = matches!(
+        u.role.as_str(),
+        "manager" | "director" | "hr" | "legal" | "security"
+    );
+    let has_manager = !bypass
+        && scalar::<_, bool>(
+            "SELECT EXISTS(SELECT FROM employee_supervisor WHERE org=$1 AND person=$2)",
+        )
+        .bind(&u.org)
+        .bind(&u.person)
+        .fetch_one(&mut *tx)
+        .await?;
     tx.commit().await?;
     Ok(UserContext {
-        role: u.role.clone(),
-        org_title,
         active_scopes,
         cert_until,
         has_manager,
     })
-}
-
-fn format_context_header(ctx: &UserContext) -> String {
-    let scopes = if ctx.active_scopes.is_empty() {
-        "нет".to_string()
-    } else {
-        ctx.active_scopes.join("; ")
-    };
-    let cert = ctx
-        .cert_until
-        .map(|d| d.format("%Y-%m-%d").to_string())
-        .unwrap_or_else(|| "не внесена".to_string());
-    let route = if ctx.has_manager {
-        "Сотрудник -> Руководитель отдела -> Юрист -> Директор"
-    } else {
-        "Сотрудник -> Юрист -> Директор"
-    };
-    format!(
-        "Роль: {}. Компания: {}. Действующие МЧД: {}. ЭП до: {}. Маршрут МЧД: {}.",
-        role_label(&ctx.role),
-        ctx.org_title,
-        scopes,
-        cert,
-        route
-    )
 }
 
 fn build_upd_guidance(ctx: &UserContext) -> V {
@@ -293,18 +241,16 @@ fn build_upd_guidance(ctx: &UserContext) -> V {
         "Сотрудник → Юрист → Директор"
     };
     let next_step = if !cert_valid {
-        "Сначала убедитесь, что кадры внесли действующую дату личной ЭП (УКЭП физлица), затем оформите заявку на МЧД."
+        "В реестре не найден актуальный срок личного сертификата. Сначала уточните его у кадров."
     } else if !has_power {
-        "Подайте заявку на МЧД с полномочием на подписание УПД в разделе «Заявки на МЧД»."
+        "В активных записях не найдено явного указания на подписание УПД. Проверьте формулировку полномочий. При необходимости подайте заявку на МЧД."
     } else {
-        "У вас есть действующая ЭП и активная МЧД — можно подписывать документы в пределах указанных полномочий."
+        "В реестре есть запись о сертификате и МЧД с упоминанием подписания УПД. Проверьте точную формулировку полномочий и ограничения перед подписанием."
     };
     json!({
         "scenario": "upd_signing",
         "hasCert": cert_valid,
-        "certUntil": ctx.cert_until,
         "hasMatchingPower": has_power,
-        "activeScopes": ctx.active_scopes,
         "route": route,
         "nextStep": next_step,
         "linkTab": "mandates",
@@ -312,78 +258,61 @@ fn build_upd_guidance(ctx: &UserContext) -> V {
     })
 }
 
-fn upd_fallback_answer(ctx: &UserContext) -> String {
-    let today = Utc::now().date_naive();
-    let cert_text = match ctx.cert_until {
-        Some(d) if d >= today => format!("действует до {d}"),
-        Some(d) => format!("истекла {d}"),
-        None => "не внесена".to_string(),
-    };
-    let power_text = if ctx.active_scopes.is_empty() {
-        "действующих МЧД нет".to_string()
-    } else {
-        format!("действующие МЧД: {}", ctx.active_scopes.join(", "))
-    };
-    let route = if ctx.has_manager {
-        "Сотрудник → Руководитель отдела → Юрист → Директор"
-    } else {
-        "Сотрудник → Юрист → Директор"
-    };
-    let action = if has_upd_scope(&ctx.active_scopes) && ctx.cert_until.is_some_and(|d| d >= today)
-    {
-        "У вас уже есть действующая ЭП и подходящая МЧД. Проверьте ограничения полномочий перед подписанием."
-    } else {
-        "Чтобы подписывать УПД от имени компании, нужны действующая личная УКЭП и активная МЧД на подписание УПД. Оформите заявку в разделе «Заявки на МЧД»."
-    };
-    format!(
-        "Компания: {}. Роль: {}. Личная ЭП: {}. Статус МЧД: {}. Маршрут согласования: {}. {}",
-        ctx.org_title,
-        role_label(&ctx.role),
-        cert_text,
-        power_text,
-        route,
-        action
-    )
+// Never forward the original object. In particular, legacy clients may send history.
+fn chat_topic(value: &V) -> Option<&str> {
+    match value.as_str()? {
+        t @ ("rights" | "dismissal" | "seals" | "mchd") => Some(t),
+        _ => None,
+    }
 }
 
-fn sanitize_history(data: &V) -> String {
-    let Some(items) = data.get("history").and_then(V::as_array) else {
-        return String::new();
-    };
-    let start = items.len().saturating_sub(6);
-    let mut lines = Vec::new();
-    for item in &items[start..] {
-        let role = match item.get("role").and_then(V::as_str) {
-            Some("user") => "Пользователь",
-            Some("assistant") => "Н.И.К.А",
-            _ => continue,
-        };
-        let Some(content) = item.get("content").and_then(V::as_str).map(str::trim) else {
-            continue;
-        };
-        if content.is_empty()
-            || content.contains(['<', '>'])
-            || content.chars().any(char::is_control)
-        {
-            continue;
+fn chat_body(question: &str, data: &V) -> Result<V> {
+    let mut body = json!({ "question": question });
+    if !data["context_topic"].is_null() {
+        let topic = chat_topic(&data["context_topic"]).ok_or_else(invalid)?;
+        body["context_topic"] = json!(topic);
+    }
+    Ok(body)
+}
+
+fn chat_result(payload: &V) -> Option<V> {
+    let answer = payload["answer"].as_str()?.trim();
+    if answer.is_empty() {
+        return None;
+    }
+    let status = payload["status"].as_str().unwrap_or("ok");
+    let kind = payload["query_type"].as_str().unwrap_or("knowledge");
+    let sources = match (kind, status) {
+        ("knowledge", "ok") | ("combined", "partial") if payload["sources"].is_array() => {
+            payload["sources"].clone()
         }
-        let clipped: String = content.chars().take(300).collect();
-        lines.push(format!("{role}: {clipped}"));
-    }
-    if lines.is_empty() {
-        String::new()
+        _ => json!([]),
+    };
+    let context = if kind == "knowledge" && status == "ok" {
+        chat_topic(&payload["context_topic"])
     } else {
-        format!("Предыдущие сообщения:\n{}\n", lines.join("\n"))
-    }
+        None
+    };
+    Some(json!({
+        "topic": "unknown",
+        "engine": "Н.И.К.А",
+        "answer": answer,
+        "sources": sources,
+        "status": status,
+        "query_type": kind,
+        "generated": payload["generated"].as_bool().unwrap_or(false),
+        "context_topic": context
+    }))
 }
 
-async fn infer_rag(question: &str) -> Option<(String, V)> {
+async fn infer_rag(body: &V) -> Option<V> {
     static RUNNING: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(2);
     let _slot = RUNNING.try_acquire().ok()?;
     let url = std::env::var("ASSISTANT_URL")
         .ok()
         .map(|s| s.trim().to_string())
         .filter(|s| !s.is_empty())?;
+    let url = url.trim_end_matches('/');
     if !url.ends_with("/api/v1/chat") {
         return None;
     }
@@ -392,16 +321,16 @@ async fn infer_rag(question: &str) -> Option<(String, V)> {
         .map(|s| s.trim().to_string())
         .filter(|s| !s.is_empty());
     let client = reqwest::Client::builder()
-        .timeout(Duration::from_secs(20))
+        .timeout(Duration::from_secs(35))
         .redirect(reqwest::redirect::Policy::none())
         .build()
         .ok()?;
-    let mut req = client.post(&url);
+    let mut req = client.post(url);
     if let Some(key) = api_key {
         req = req.bearer_auth(key);
     }
     let payload: V = req
-        .json(&json!({ "question": question }))
+        .json(body)
         .send()
         .await
         .ok()?
@@ -410,12 +339,7 @@ async fn infer_rag(question: &str) -> Option<(String, V)> {
         .json()
         .await
         .ok()?;
-    let answer = payload["answer"].as_str()?.trim().to_string();
-    if answer.is_empty() {
-        return None;
-    }
-    let sources = payload.get("sources").cloned().unwrap_or_else(|| json!([]));
-    Some((answer, sources))
+    chat_result(&payload)
 }
 
 pub async fn suggest(
@@ -425,53 +349,50 @@ pub async fn suggest(
     Json(data): Json<V>,
 ) -> Result<Json<V>> {
     let text = data["text"].as_str().ok_or_else(invalid)?.trim();
-    require(
+    let qa = data["mode"].as_str() == Some("qa");
+    let valid_length = if qa {
+        (1..=2000).contains(&text.chars().count())
+    } else {
         (3..=220).contains(&text.chars().count())
+    };
+    require(
+        valid_length
             && !text.contains(['<', '>'])
-            && !text.chars().any(char::is_control),
+            && !text
+                .chars()
+                .any(|c| c.is_control() && !(qa && matches!(c, '\n' | '\r' | '\t'))),
         invalid(),
     )?;
     let u = user(&mut *pool.acquire().await?, &h, &org, true).await?;
     require(!u.via_legal_link, denied())?;
-    if data["mode"].as_str() == Some("qa") {
-        let ctx = build_user_context(&pool, &u).await?;
-        let ctx_header = format_context_header(&ctx);
-        let history_block = sanitize_history(&data);
-        let full_question = if history_block.is_empty() {
-            format!("{ctx_header}\nВопрос: {text}")
-        } else {
-            format!("{ctx_header}\n{history_block}Вопрос: {text}")
-        };
-        let upd = is_upd_scenario(text);
-        let guidance = upd.then(|| build_upd_guidance(&ctx));
-        return if let Some((answer, sources)) = infer_rag(&full_question).await {
-            let mut reply = json!({
-                "topic": "unknown",
-                "engine": "Qwen",
-                "answer": answer,
-                "sources": sources
-            });
-            if let Some(g) = guidance {
-                reply["guidance"] = g;
-            }
-            Ok(Json(reply))
-        } else if let Some(g) = guidance {
-            Ok(Json(json!({
-                "topic": "unknown",
-                "engine": "Н.И.К.А (правила)",
-                "answer": upd_fallback_answer(&ctx),
-                "sources": [],
-                "guidance": g
-            })))
-        } else {
-            Err(Error(503, "Ассистент Qwen временно недоступен"))
-        };
+    if qa {
+        let body = chat_body(text, &data)?;
+        let reply = infer_rag(&body)
+            .await
+            .ok_or(Error(503, "Н.И.К.А временно недоступна. Попробуйте позже."))?;
+        return Ok(Json(reply));
     }
     if ["отозв", "удал", "парол", "увол", "отмен"]
         .iter()
         .any(|w| text.to_lowercase().contains(w))
     {
         return Ok(Json(json!({"topic":"unknown","engine":"Правила"})));
+    }
+    // A private register lookup is only available via the explicit portal check.
+    if data["mode"].as_str() == Some("topic") && is_upd_scenario(text) {
+        require(!u.all_orgs && u.org == u.home_org, denied())?;
+        let ctx = build_user_context(&pool, &u).await?;
+        let mut guidance = build_upd_guidance(&ctx);
+        if u.role == "director" {
+            guidance = json!({
+                "nextStep": "Директор не может оформить МЧД на себя. Для выдачи доверенности выберите другого сотрудника."
+            });
+        }
+        return Ok(Json(json!({
+            "topic": "upd",
+            "engine": "Правила",
+            "guidance": guidance
+        })));
     }
     let predicted = infer(text).await;
     let known = fallback(text);
@@ -519,42 +440,58 @@ mod tests {
     }
 
     #[test]
-    fn upd_context_and_history_are_safe() {
+    fn chat_forwards_only_question_and_valid_topic() {
+        let data = serde_json::json!({
+            "text":"привет", "history":[{"content":"старое сообщение"}],
+            "role":"employee", "cert_until":"2099-12-01", "active_scopes":["test"]
+        });
+        assert_eq!(
+            super::chat_body("привет", &data).ok(),
+            Some(serde_json::json!({"question":"привет"}))
+        );
+        let next = serde_json::json!({"context_topic":"rights", "history":[]});
+        assert_eq!(
+            super::chat_body("а как же печати", &next).ok(),
+            Some(serde_json::json!({"question":"а как же печати","context_topic":"rights"}))
+        );
+        assert!(super::chat_body("тест", &serde_json::json!({"context_topic":"extra"})).is_err());
+    }
+
+    #[test]
+    fn chat_sources_and_topic_follow_the_response() {
+        let mut raw = serde_json::json!({
+            "query_type":"greeting", "answer":"Привет!", "status":"ok", "generated":false,
+            "context_topic":"rights", "sources":[{"id":"KB-37"}]
+        });
+        let result = super::chat_result(&raw).unwrap();
+        assert_eq!(result["engine"], "Н.И.К.А");
+        assert!(result["context_topic"].is_null());
+        assert_eq!(result["sources"], serde_json::json!([]));
+        raw["query_type"] = serde_json::json!("knowledge");
+        let facts = super::chat_result(&raw).unwrap();
+        assert_eq!(facts["context_topic"], "rights");
+        assert_eq!(facts["sources"], raw["sources"]);
+        raw["status"] = serde_json::json!("unsupported_claim");
+        assert!(super::chat_result(&raw).unwrap()["context_topic"].is_null());
+    }
+
+    #[test]
+    fn upd_check_is_specific() {
         assert!(super::is_upd_scenario("Могу ли я подписывать УПД?"));
-        assert!(super::is_upd_scenario(
-            "Как получить право подписи документов?"
-        ));
-        assert!(!super::is_upd_scenario("Какая сегодня погода?"));
+        assert!(!super::is_upd_scenario("Что такое МЧД?"));
+        assert!(!super::is_upd_scenario("Что такое УПД?"));
+        assert!(!super::has_upd_scope(&[
+            "Договоры поставки".into(),
+            "Контакты".into()
+        ]));
+        assert!(super::has_upd_scope(&["Подписание УПД".into()]));
         let ctx = super::UserContext {
-            role: "employee".into(),
-            org_title: "ООО «Завод Полярис»".into(),
             active_scopes: vec![],
             cert_until: None,
             has_manager: true,
         };
-        let header = super::format_context_header(&ctx);
-        assert!(header.contains("Сотрудник -> Руководитель отдела -> Юрист -> Директор"));
-        assert!(header.contains("Действующие МЧД: нет"));
-        assert!(header.contains("ЭП до: не внесена"));
         let guidance = super::build_upd_guidance(&ctx);
         assert_eq!(guidance["linkTab"], "mandates");
         assert_eq!(guidance["hasMatchingPower"], false);
-        let history = serde_json::json!({
-            "history": [
-                {"role": "user", "content": "m1"},
-                {"role": "assistant", "content": "m2"},
-                {"role": "user", "content": "m3"},
-                {"role": "assistant", "content": "m4"},
-                {"role": "user", "content": "<script>bad</script>"},
-                {"role": "assistant", "content": "m6"},
-                {"role": "user", "content": "m7"},
-                {"role": "assistant", "content": "m8"}
-            ]
-        });
-        let h = super::sanitize_history(&history);
-        assert!(!h.contains("m1"));
-        assert!(!h.contains("m2"));
-        assert!(!h.contains("<script>"));
-        assert!(h.contains("m8"));
     }
 }

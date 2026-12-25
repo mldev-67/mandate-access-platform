@@ -9,7 +9,6 @@ import type {
   Person,
   PortalAlert,
   Power,
-  RagSource,
   RoleKey,
   Seal,
   UserSession,
@@ -1231,28 +1230,3 @@ export const INITIAL_AUDIT: AuditEvent[] = [
 ]
 
 export const INITIAL_FNS_MODE: FnsMode = 'offline'
-
-export const NIKA_UPD_SOURCES: RagSource[] = [
-  {
-    id: 'KB-MCHD-014',
-    title: 'Регламент выпуска МЧД для подписания УПД (KB-MCHD-014)',
-    section: 'Раздел 3 · Маршрут согласования',
-    url: 'https://portal.sever.net/kb/mchd-upd',
-    links: [
-      {
-        title: 'Инструкция по оформлению УПД и МЧД [KB-MCHD-014]',
-        url: 'https://portal.sever.net/kb/mchd-upd',
-      },
-      {
-        title: 'Федеральный закон № 63-ФЗ «Об электронной подписи» (LAW-63FZ)',
-        url: 'https://www.consultant.ru/document/cons_doc_LAW_112701/',
-      },
-    ],
-  },
-  {
-    id: 'LAW-FNS-EMCHD',
-    title: 'Формат доверенности ФНС России 003 [LAW-FNS-EMCHD]',
-    section: 'Публичный портал ФНС',
-    url: 'https://m4d.nalog.gov.ru/',
-  },
-]
