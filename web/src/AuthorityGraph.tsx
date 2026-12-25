@@ -83,8 +83,9 @@ export function AuthorityGraphModal({
       ) ?? null,
     [data.cases, employee.id],
   )
-  const naturallyDismissed = !employee.active || !!activeCase
-  const [simulateDismissal, setSimulateDismissal] = useState(naturallyDismissed)
+  const dismissalInProgress = !!activeCase && employee.active
+  const fullyDismissed = !employee.active
+  const [simulateDismissal, setSimulateDismissal] = useState(false)
   const [filter, setFilter] = useState<'all' | NodeKind>('all')
   const [selectedId, setSelectedId] = useState<string | null>(null)
   const [hoveredId, setHoveredId] = useState<string | null>(null)
@@ -99,7 +100,8 @@ export function AuthorityGraphModal({
 
     // 1. Личная ЭП
     const certDays = daysUntil(employee.cert)
-    const certRevoked = simulateDismissal || (certDays !== null && certDays < 0)
+    const certExpired = certDays !== null && certDays < 0
+    const certRevoked = simulateDismissal || !employee.active || certExpired
     raw.push({
       id: 'cert-main',
       kind: 'cert',
@@ -114,11 +116,11 @@ export function AuthorityGraphModal({
             : 'active',
       statusLabel: !employee.cert
         ? 'Отсутствует'
-        : simulateDismissal && !naturallyDismissed
+        : simulateDismissal
           ? 'Отключена (модель)'
           : !employee.active
             ? 'Не применяется (уволен)'
-            : certDays !== null && certDays < 0
+            : certExpired
               ? 'Истекла'
               : certDays !== null && certDays <= 30
                 ? `Истекает (${certDays} дн.)`
@@ -126,18 +128,19 @@ export function AuthorityGraphModal({
       details: [
         ['Владелец', employee.name],
         ['Срок действия', employee.cert ? date(employee.cert) : '—'],
-        ['Примечание', 'Личная ЭП остаётся у физлица, но подписание от имени компании блокируется при увольнении.'],
+        ['Примечание', 'Личная ЭП остаётся у физлица, но подписание от имени компании блокируется после подтверждения увольнения.'],
       ],
     })
 
     // 2. Права и ИС
+    const signRevoked = simulateDismissal || !employee.active
     raw.push({
       id: 'sys-sign',
       kind: 'system',
       title: 'Подписание в ЭДО',
       subtitle: 'Договоры поставки',
-      status: simulateDismissal ? 'revoked' : employee.canSign ? 'active' : 'pending',
-      statusLabel: simulateDismissal
+      status: signRevoked ? 'revoked' : employee.canSign ? 'active' : 'pending',
+      statusLabel: signRevoked
         ? 'Закрыто'
         : employee.canSign
           ? 'Разрешено'
@@ -145,18 +148,19 @@ export function AuthorityGraphModal({
       details: [
         ['Система', 'Корпоративный ЭДО / «Север»'],
         ['Основание', employee.canSign ? 'Роль и право подписи в системе' : 'Требуется заявка на доступ'],
-        ['Статус при увольнении', 'Автоматическая блокировка по дате приказа Т-8'],
+        ['Статус при увольнении', 'Автоматическая блокировка при подтверждении увольнения (Т-8)'],
       ],
     })
 
     if (employee.canApprove) {
+      const approveRevoked = simulateDismissal || !employee.active
       raw.push({
         id: 'sys-approve',
         kind: 'system',
         title: 'Согласование заявок',
         subtitle: 'Закупки и МЧД отдела',
-        status: simulateDismissal ? 'revoked' : 'active',
-        statusLabel: simulateDismissal ? 'Отключено' : 'Активно',
+        status: approveRevoked ? 'revoked' : 'active',
+        statusLabel: approveRevoked ? 'Отключено' : 'Активно',
         details: [
           ['Контур', employee.dept],
           ['Действие', 'Согласование заявок подчинённых сотрудников'],
@@ -224,20 +228,28 @@ export function AuthorityGraphModal({
     // 4. Печати и штампы
     for (const s of data.seals.filter((x) => x.person === employee.id).slice(0, 4)) {
       const isLost = s.lost || s.custody_status === 'lost' || s.custody_status === 'missing'
-      const isReturned = s.custody_status === 'returned_hr' || s.custody_status === 'legal' || simulateDismissal
+      const isReturned = s.custody_status === 'returned_hr' || s.custody_status === 'legal'
+      const hasReturnTask = data.tasks.some(
+        (t) => t.kind === 'receive' && !t.closed && t.object === s.id,
+      )
+      const isRevoked = isLost || isReturned || simulateDismissal
       raw.push({
         id: `seal-${s.id}`,
         kind: 'seal',
         title: s.id,
         subtitle: s.label,
-        status: isLost ? 'revoked' : isReturned ? 'revoked' : 'active',
+        status: isRevoked ? 'revoked' : hasReturnTask ? 'warn' : 'active',
         statusLabel: isLost
           ? 'Утрата / расхождение'
           : simulateDismissal && !isReturned
-            ? 'К возврату (HR→Юр.)'
-            : s.custody_status === 'issued'
-              ? 'На руках'
-              : 'На хранении у юристов',
+            ? 'К возврату (модель)'
+            : isReturned
+              ? s.custody_status === 'returned_hr'
+                ? 'Возвращена в HR'
+                : 'На хранении у юристов'
+              : hasReturnTask
+                ? 'Ожидает возврата'
+                : 'На руках',
         details: [
           ['Код печати', s.id],
           ['Описание', s.label],
@@ -248,15 +260,27 @@ export function AuthorityGraphModal({
 
     // 5. Дело об увольнении (если есть или в симуляции)
     if (activeCase || simulateDismissal) {
+      const caseStageLabel = !activeCase
+        ? 'Режим моделирования'
+        : activeCase.stage === 'awaiting_director'
+          ? 'Ждёт подтверждения директора'
+          : activeCase.stage === 'scheduled'
+            ? 'Ожидает даты вступления'
+            : activeCase.stage === 'completed'
+              ? 'Дело закрыто'
+              : activeCase.progress
+                ? `В процессе · ${Math.round(activeCase.progress.percent)}%`
+                : 'В процессе отзыва'
       raw.push({
         id: 'dismissal-t8',
         kind: 'dismissal',
         title: activeCase ? `Т-8 № ${activeCase.order}` : 'Модель увольнения Т-8',
-        subtitle: activeCase ? `от ${date(activeCase.effective)}` : 'Симуляция отзыва связей',
-        status: 'revoked',
-        statusLabel: activeCase ? 'Сформирован PDF Т-8' : 'Режим моделирования',
+        subtitle: activeCase ? caseStageLabel : 'Симуляция отзыва связей',
+        status: !activeCase || activeCase.stage === 'completed' ? 'revoked' : 'warn',
+        statusLabel: caseStageLabel,
         details: [
           ['Документ', activeCase ? `Приказ № ${activeCase.order}` : 'Предварительная модель'],
+          ['Этап', caseStageLabel],
           ['Основание', activeCase ? activeCase.reason : 'Демонстрация отключения всех полномочий'],
           ['Ст. 189 ГК РФ', 'Уведомление сотрудника и связанных контрагентов'],
         ],
@@ -273,7 +297,7 @@ export function AuthorityGraphModal({
       const y = CY + Math.sin(angle) * radiusY
       return { ...n, angle, radius: radiusX, x, y }
     })
-  }, [employee, data, orgTitle, simulateDismissal, naturallyDismissed, activeCase, filter, CX, CY])
+  }, [employee, data, orgTitle, simulateDismissal, activeCase, filter, CX, CY])
 
   const selectedNode = useMemo(
     () => nodes.find((n) => n.id === selectedId) ?? nodes[0] ?? null,
@@ -281,10 +305,30 @@ export function AuthorityGraphModal({
   )
 
   const stats = useMemo(() => {
-    const total = nodes.filter((n) => n.kind !== 'dismissal').length
-    const disabled = nodes.filter((n) => n.kind !== 'dismissal' && n.status === 'revoked').length
-    return { total, active: total - disabled, disabled }
+    const items = nodes.filter((n) => n.kind !== 'dismissal')
+    const total = items.length
+    const disabled = items.filter((n) => n.status === 'revoked').length
+    const inProgress = items.filter((n) => n.status === 'warn').length
+    return { total, active: total - disabled - inProgress, inProgress, disabled }
   }, [nodes])
+
+  const centerTone: 'active' | 'warn' | 'revoked' =
+    simulateDismissal || (fullyDismissed && stats.active === 0 && stats.inProgress === 0)
+      ? 'revoked'
+      : dismissalInProgress || fullyDismissed || stats.inProgress > 0
+        ? 'warn'
+        : 'active'
+  const centerLabel = simulateDismissal
+    ? 'МОДЕЛЬ'
+    : activeCase?.stage === 'awaiting_director'
+      ? 'НА ПОДПИСИ'
+      : activeCase?.stage === 'in_progress' && activeCase.progress
+        ? `ОТЗЫВ ${Math.round(activeCase.progress.percent)}%`
+        : fullyDismissed
+          ? stats.active > 0 || stats.inProgress > 0
+            ? 'ОТЗЫВ ПРАВ'
+            : 'УВОЛЕН'
+          : 'АКТИВЕН'
 
   const edgeColor = (n: GraphNode) => {
     if (n.kind === 'dismissal') return 'var(--graph-dismissal)'
@@ -335,10 +379,12 @@ export function AuthorityGraphModal({
           </div>
 
           <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
-            <Badge tone={simulateDismissal ? 'bad' : 'ok'}>
+            <Badge tone={centerTone === 'revoked' ? 'bad' : centerTone === 'warn' ? 'warn' : 'ok'}>
               {simulateDismissal
-                ? `Отключено: ${stats.disabled} из ${stats.total}`
-                : `Активно: ${stats.active} · Отключено: ${stats.disabled}`}
+                ? `Модель: отключено ${stats.disabled} из ${stats.total}`
+                : stats.inProgress > 0
+                  ? `Активно: ${stats.active} · В процессе: ${stats.inProgress} · Закрыто: ${stats.disabled}`
+                  : `Активно: ${stats.active} · Закрыто: ${stats.disabled}`}
             </Badge>
             <button
               type="button"
@@ -357,13 +403,7 @@ export function AuthorityGraphModal({
               }}
             >
               <Icon icon={simulateDismissal ? faRotateRight : faUserSlash} />
-              {naturallyDismissed
-                ? simulateDismissal
-                  ? 'Показать до увольнения'
-                  : 'Показать статус увольнения'
-                : simulateDismissal
-                  ? 'Вернуть активный вид'
-                  : 'Смоделировать увольнение'}
+              {simulateDismissal ? 'Показать реальный статус' : 'Смоделировать увольнение'}
             </button>
           </div>
         </div>
@@ -492,14 +532,32 @@ export function AuthorityGraphModal({
               <g transform={`translate(${CX}, ${CY})`}>
                 <circle
                   r={66}
-                  fill={simulateDismissal ? 'rgba(220,38,38,0.10)' : 'rgba(37,99,235,0.10)'}
-                  stroke={simulateDismissal ? '#dc2626' : '#2563eb'}
+                  fill={
+                    centerTone === 'revoked'
+                      ? 'rgba(220,38,38,0.10)'
+                      : centerTone === 'warn'
+                        ? 'rgba(217,119,6,0.12)'
+                        : 'rgba(37,99,235,0.10)'
+                  }
+                  stroke={
+                    centerTone === 'revoked'
+                      ? '#dc2626'
+                      : centerTone === 'warn'
+                        ? '#d97706'
+                        : '#2563eb'
+                  }
                   strokeWidth={2}
-                  strokeDasharray={simulateDismissal ? '6 4' : undefined}
+                  strokeDasharray={centerTone !== 'active' ? '6 4' : undefined}
                 />
                 <circle
                   r={54}
-                  fill={simulateDismissal ? '#991b1b' : '#0f2b5c'}
+                  fill={
+                    centerTone === 'revoked'
+                      ? '#991b1b'
+                      : centerTone === 'warn'
+                        ? '#92400e'
+                        : '#0f2b5c'
+                  }
                   stroke="#ffffff"
                   strokeWidth={3}
                 />
@@ -509,8 +567,19 @@ export function AuthorityGraphModal({
                 <text y={11} textAnchor="middle" fontSize={10.2} fontWeight={700} fill="#e2e8f0">
                   {employee.number}
                 </text>
-                <text y={26} textAnchor="middle" fontSize={9.5} fill={simulateDismissal ? '#fecaca' : '#93c5fd'}>
-                  {simulateDismissal ? 'УВОЛЬНЕНИЕ' : 'АКТИВЕН'}
+                <text
+                  y={26}
+                  textAnchor="middle"
+                  fontSize={9}
+                  fill={
+                    centerTone === 'revoked'
+                      ? '#fecaca'
+                      : centerTone === 'warn'
+                        ? '#fde68a'
+                        : '#93c5fd'
+                  }
+                >
+                  {centerLabel}
                 </text>
               </g>
             </svg>
