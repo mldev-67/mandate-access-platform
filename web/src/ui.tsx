@@ -93,11 +93,13 @@ export function Modal({
   close,
   children,
   anchor,
+  wide,
 }: {
   title: string
   close: () => void
   children: ReactNode
   anchor?: DOMRect
+  wide?: boolean
 }) {
   const ref = useRef<HTMLDialogElement>(null)
   useEffect(() => {
@@ -120,6 +122,7 @@ export function Modal({
   return (
     <dialog
       ref={ref}
+      className={wide ? 'modal-wide' : undefined}
       aria-label={title}
       onCancel={close}
       onClick={(e) => {

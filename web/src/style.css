@@ -151,10 +151,17 @@ pre { white-space: pre-wrap; padding: 16px; border-radius: 13px; background: var
 .metric-card.bad { border-color: color-mix(in srgb, var(--red), transparent 65%); background: var(--red-bg) }
 .metric-card.bad b { color: var(--red) }
 
+dialog.modal-wide {
+  width: min(1120px, calc(100vw - 32px));
+  max-width: 1120px;
+}
+
 @media print {
-  .sidebar, .topbar, .toast, .actions button, .no-print { display: none !important }
+  .sidebar, .topbar, .toast, .actions button, .no-print, .modal-head button { display: none !important }
   body { background: #fff !important }
-  dialog { position: static !important; max-width: 100% !important; width: 100% !important; box-shadow: none !important; border: none !important }
+  dialog { position: static !important; max-width: 100% !important; width: 100% !important; box-shadow: none !important; border: none !important; padding: 0 !important }
+  dialog::backdrop { display: none !important }
+  .t8-pdf-sheet { border: none !important; box-shadow: none !important; padding: 0 !important; border-radius: 0 !important }
 }
 
 /* Навигация */

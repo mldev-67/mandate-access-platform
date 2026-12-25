@@ -80,6 +80,8 @@ import {
 } from './model'
 import './style.css'
 import { DismissalDetails } from './Dismissal'
+import { AuthorityGraphModal } from './AuthorityGraph'
+import { DismissalOrderPdfModal } from './DismissalOrderPdf'
 import { CounterpartyNotices } from './Counterparties'
 import type { Dismissal, Field, Form } from './model'
 
@@ -297,6 +299,8 @@ function Portal({ user, onLock }: { user: User; onLock: () => void }) {
   const [taskFilter, setTaskFilter] = useState<'all' | 'pending' | 'ready' | 'confirmed'>('all')
   const [stepUpNeeded, setStepUpNeeded] = useState(false)
   const [report, setReport] = useState<{ report: Record<string, unknown>; sha256: string }>()
+  const [graphEmployee, setGraphEmployee] = useState<Person>()
+  const [t8ModalCase, setT8ModalCase] = useState<Dismissal>()
   const pending = useRef(new Map<string, string>())
   const result = useQuery({
     queryKey: ['view', user.login, org.id],
@@ -1537,7 +1541,21 @@ function Portal({ user, onLock }: { user: User; onLock: () => void }) {
   function rights(e: Person) {
     const { canSign, ready, missing } = signing(e)
     return (
-      <Panel title="Полномочия в документообороте">
+      <Panel
+        title={
+          <div className="bar" style={{ width: '100%', gap: 10 }}>
+            <span>Полномочия в документообороте</span>
+            <button
+              type="button"
+              className="primary"
+              style={{ minHeight: 34, padding: '4px 12px', fontSize: 13 }}
+              onClick={() => setGraphEmployee(e)}
+            >
+              Интерактивный граф
+            </button>
+          </div>
+        }
+      >
         <Item title="Право подписи в системе" text="Договоры поставки">
           <Badge>{canSign ? 'Выдано' : 'Нет'}</Badge>
         </Item>
@@ -3592,6 +3610,32 @@ function Portal({ user, onLock }: { user: User; onLock: () => void }) {
           </div>
         </Modal>
       )}
+      {graphEmployee && (
+        <AuthorityGraphModal
+          employee={graphEmployee}
+          data={d}
+          orgTitle={org.title}
+          onClose={() => setGraphEmployee(undefined)}
+          onOpenT8={(c) => {
+            setGraphEmployee(undefined)
+            setT8ModalCase(c)
+          }}
+        />
+      )}
+      {t8ModalCase &&
+        (() => {
+          const emp = d.employees.find((x) => x.id === t8ModalCase.person)
+          if (!emp) return null
+          return (
+            <DismissalOrderPdfModal
+              dismissal={t8ModalCase}
+              employee={emp}
+              org={org}
+              data={d}
+              onClose={() => setT8ModalCase(undefined)}
+            />
+          )
+        })()}
       {notice && (
         <div role="status" className="toast">
           {notice}

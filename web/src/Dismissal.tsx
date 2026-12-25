@@ -1,3 +1,4 @@
+import { DismissalOrderPdfModal } from './DismissalOrderPdf'
 import { useState } from 'react'
 import { FontAwesomeIcon } from '@fortawesome/react-fontawesome'
 import { faChevronDown, faCheck } from '@fortawesome/free-solid-svg-icons'
@@ -177,6 +178,7 @@ export function DismissalDetails({
   const [t8PaperReturned, setT8PaperReturned] = useState(!!c.paper_powers_returned)
   const [t8Busy, setT8Busy] = useState(false)
   const [t8Error, setT8Error] = useState('')
+  const [t8PdfOpen, setT8PdfOpen] = useState(false)
   const ackMeta = ackStatusLabels[c.ack_status ?? 'pending'] ?? ackStatusLabels.pending
   const hr = role === 'hr'
 
@@ -357,6 +359,13 @@ export function DismissalDetails({
               <strong>{c.form_type || 'Форма Т-8'} · Ознакомление и оригинал приказа</strong>
               <div className="actions">
                 <Badge tone={ackMeta.tone}>{ackMeta.label}</Badge>
+                <button
+                  type="button"
+                  className="primary"
+                  onClick={() => setT8PdfOpen(true)}
+                >
+                  Приказ Т-8 (PDF)
+                </button>
                 {hr && (
                   <button type="button" onClick={openT8}>
                     Заполнить Т-8 / ознакомление
@@ -376,6 +385,10 @@ export function DismissalDetails({
               <div>
                 <small>Место хранения оригинала</small>
                 <b>{c.original_location || 'Не указано'}</b>
+              </div>
+              <div>
+                <small>PDF приказа</small>
+                <b>Сформирован автоматически · ожидает подписей обеих сторон</b>
               </div>
               <div>
                 <small>Скан приказа</small>
@@ -644,6 +657,15 @@ export function DismissalDetails({
             </div>
           </form>
         </Modal>
+      )}
+      {t8PdfOpen && (
+        <DismissalOrderPdfModal
+          dismissal={c}
+          employee={e}
+          org={{ id: org, title: company, city: e.city || '', name: e.name, person: e.id, role }}
+          data={data}
+          onClose={() => setT8PdfOpen(false)}
+        />
       )}
     </div>
   )
