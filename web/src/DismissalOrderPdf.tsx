@@ -90,7 +90,7 @@ export function DismissalOrderPdfModal({
               {employee.orgTitle || org.title}
             </div>
             <div style={{ fontSize: 11.5, color: '#374151', marginTop: 2 }}>
-              {org.city || 'Российская Федерация'} · Автоматизированный кадровый контур «Север · Допуск»
+              {org.city || 'Российская Федерация'} · Автоматизированный кадровый контур «Север»
             </div>
           </div>
 
@@ -255,7 +255,7 @@ export function DismissalOrderPdfModal({
           </div>
 
           <div style={{ marginTop: 16, fontSize: 10, color: '#6b7280', textAlign: 'center' }}>
-            Статус документа: ожидает подписания обеими сторонами · Файл: T8_{dismissal.order}_{employee.number}.pdf · Сформировано автоматически в «Север · Допуск»
+            Статус документа: ожидает подписания обеими сторонами · Файл: T8_{dismissal.order}_{employee.number}.pdf · Сформировано автоматически в «Север»
           </div>
         </article>
       </div>

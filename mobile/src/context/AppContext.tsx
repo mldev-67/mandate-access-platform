@@ -341,7 +341,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         until_date: input.untilDate || afterDays(180),
         revision: 1,
         power: null,
-        note: 'Заявка создана в мобильном приложении «Север · Допуск».',
+        note: 'Заявка создана в мобильном приложении «Север».',
         created: new Date().toISOString(),
         submittedByName: s.fullName,
         deptManager: person.managerName ?? 'Руководитель подразделения',

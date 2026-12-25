@@ -1,6 +1,6 @@
 {
   "expo": {
-    "name": "Север · Допуск",
+    "name": "Север",
     "slug": "sever-dopusk",
     "version": "1.0.0",
     "orientation": "portrait",
@@ -10,7 +10,7 @@
       "supportsTablet": true,
       "bundleIdentifier": "net.sever.dopusk",
       "infoPlist": {
-        "NSFaceIDUsageDescription": "Используется для разблокировки корпоративного портала «Север · Допуск» после возврата из фона."
+        "NSFaceIDUsageDescription": "Используется для разблокировки корпоративного портала «Север» после возврата из фона."
       }
     },
     "android": {

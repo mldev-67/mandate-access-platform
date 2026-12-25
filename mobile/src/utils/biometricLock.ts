@@ -51,7 +51,7 @@ export async function authenticateBiometric(): Promise<UnlockResult> {
 
     if (loader?.authenticateAsync) {
       const res = await loader.authenticateAsync({
-        promptMessage: 'Разблокировка портала «Север · Допуск»',
+        promptMessage: 'Разблокировка портала «Север»',
         fallbackLabel: 'Ввести PIN',
       })
       return {
