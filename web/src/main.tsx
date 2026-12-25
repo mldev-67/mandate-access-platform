@@ -8,6 +8,7 @@ import { Audit } from './Audit'
 import { FnsStatus } from './Fns'
 import { NotificationsBell } from './NotificationsBell'
 import { ErrorBoundary } from './ErrorBoundary'
+import { applyThemeWithWave } from './themeWave'
 import React, { Fragment, Suspense, lazy, useEffect, useState, useRef, type ReactNode } from 'react'
 import { createRoot } from 'react-dom/client'
 import { BrowserRouter, useNavigate, useLocation, Link } from 'react-router'
@@ -3421,9 +3422,18 @@ function Portal({ user, onLock }: { user: User; onLock: () => void }) {
               aria-label={dark ? 'Светлая тема' : 'Тёмная тема'}
               title={dark ? 'Светлая тема' : 'Тёмная тема'}
               className="theme"
-              onClick={() => setDark(!dark)}
+              onClick={() => {
+                const next = dark ? 'light' : 'dark'
+                applyThemeWithWave(next, (mode) => {
+                  document.documentElement.dataset.theme = mode
+                  localStorage.setItem('theme', mode)
+                  setDark(mode === 'dark')
+                })
+              }}
             >
-              <I icon={dark ? faSun : faMoon} />
+              <span key={dark ? 'sun' : 'moon'} className="theme-icon-pop">
+                <I icon={dark ? faSun : faMoon} />
+              </span>
             </button>
             {showBack && (
               <button className="back" onClick={back} aria-label="Назад">
@@ -3446,7 +3456,9 @@ function Portal({ user, onLock }: { user: User; onLock: () => void }) {
           </Panel>
         ) : (
           <Suspense fallback={<Panel><Empty>Загрузка…</Empty></Panel>}>
-            {contents(self)}
+            <div key={tab} className="page-enter">
+              {contents(self)}
+            </div>
           </Suspense>
         )}
         </main>

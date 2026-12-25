@@ -1,4 +1,4 @@
-:root {
+:root, [data-theme="light"] {
   color-scheme: light;
   --canvas: #edf3fa;
   --sky: #dceaff;
@@ -51,7 +51,7 @@
   -webkit-text-size-adjust: 100%;
   font-variant-numeric: tabular-nums;
 }
-:root[data-theme="dark"] {
+:root[data-theme="dark"], [data-theme="dark"] {
   color-scheme: dark;
   --canvas: #101721;
   --sky: #152b48;
@@ -406,7 +406,7 @@ dialog.modal-wide {
   color: var(--text);
 }
 .brand svg { width: 38px; height: 38px; color: #095ec8; flex-shrink: 0 }
-:root[data-theme="dark"] .brand svg { color: #6fb3ff }
+:root[data-theme="dark"] .brand svg, [data-theme="dark"] .brand svg { color: #6fb3ff }
 .sidebar .brand { margin: 0 11px 26px }
 .company {
   display: flex; align-items: center; gap: 9px;
@@ -948,9 +948,13 @@ dialog {
   background: var(--sheet); color: var(--text); border: 1px solid var(--stroke);
   padding: 0; border-radius: 24px; box-shadow: 0 26px 130px #081e4250;
 }
-dialog[open] { display: flex; flex-direction: column }
+dialog[open] {
+  display: flex;
+  flex-direction: column;
+  animation: modalIn .26s var(--snap);
+}
 dialog:has(form) { width: min(540px,calc(100% - 32px)) }
-dialog::backdrop { background: #05152d55; backdrop-filter: blur(7px); animation: veil .22s ease-out }
+dialog::backdrop { background: #05152d55; backdrop-filter: blur(7px); animation: veil .24s ease-out }
 .inside {
   padding: 0 var(--pad) var(--pad);
   overflow-wrap: anywhere;
@@ -998,6 +1002,7 @@ form .actions { margin-top: 6px; justify-content: flex-end }
   width: max-content; max-width: min(92vw,540px);
   padding: 14px 20px; border-radius: 16px; color: var(--surface);
   background: var(--text); box-shadow: 0 12px 36px #001c4730; font-size: 14px; font-weight: 700;
+  animation: toastIn .26s var(--snap);
 }
 .toast.error { background: #a8202b; color: white }
 .toast button { min-height: 30px; border: none; background: transparent; color: inherit; padding: 4px }
@@ -1016,11 +1021,78 @@ form .actions { margin-top: 6px; justify-content: flex-end }
 .stamp :is(b,small) { color: inherit }
 .stamp b { font-size: 20px }
 @keyframes veil { from { background: #05152d00; backdrop-filter: blur(0) } }
+@keyframes modalIn {
+  from { opacity: 0; transform: translateY(16px) scale(.972) }
+  to { opacity: 1; transform: translateY(0) scale(1) }
+}
+@keyframes menuIn {
+  from { opacity: 0; transform: translateY(-8px) scale(.965) }
+  to { opacity: 1; transform: translateY(0) scale(1) }
+}
+@keyframes revealDown {
+  from { opacity: 0; transform: translateY(-6px) }
+  to { opacity: 1; transform: translateY(0) }
+}
+@keyframes pageIn {
+  from { opacity: 0; transform: translateY(9px) }
+  to { opacity: 1; transform: translateY(0) }
+}
+@keyframes toastIn {
+  from { opacity: 0; transform: translate(-50%, 14px) scale(.96) }
+  to { opacity: 1; transform: translate(-50%, 0) scale(1) }
+}
+@keyframes themeIconPop {
+  from { opacity: 0; transform: rotate(-42deg) scale(.72) }
+  to { opacity: 1; transform: rotate(0deg) scale(1) }
+}
+
+/* Подавляем конкурирующие CSS-переходы во время S-волны смены темы */
+html[data-theme-wave="active"] *,
+html[data-theme-wave="active"] *::before,
+html[data-theme-wave="active"] *::after {
+  transition: none !important;
+}
+.theme-wave-layer *,
+.theme-wave-layer *::before,
+.theme-wave-layer *::after {
+  transition: none !important;
+  animation: none !important;
+}
+.theme-icon-pop {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  animation: themeIconPop .34s var(--snap);
+}
+.page-enter {
+  animation: pageIn .28s var(--snap);
+}
+.bell-dropdown {
+  transform-origin: top right;
+  animation: menuIn .22s var(--snap);
+}
+.accordion-body {
+  animation: revealDown .22s var(--snap);
+}
+.sidebar nav a {
+  transition: background-color .18s ease, color .18s ease, transform .2s var(--snap);
+}
+.metric-card, .cmd-kpi {
+  transition: transform .22s var(--snap), border-color .18s ease, background-color .18s ease, box-shadow .22s ease;
+}
+.sub-tab {
+  transition: background-color .18s ease, color .18s ease, border-color .18s ease, transform .18s var(--snap);
+}
+.accordion-card {
+  transition: border-color .18s ease, box-shadow .22s ease, transform .2s var(--snap);
+}
 @media (hover:hover) {
+  .sidebar nav a:hover { transform: translateX(2px) }
   .sidebar nav a:hover,button:not(.row):not(.primary):not(.danger):enabled:hover { background-color: var(--hover); color: var(--link) }
-  .sidebar nav a.active:hover { background: var(--tint) }
-  button.primary:hover:not(:disabled),.button.primary:hover { background-color: #064fa9 }
+  .sidebar nav a.active:hover { background: var(--tint); transform: translateX(0) }
+  button.primary:hover:not(:disabled),.button.primary:hover { background-color: #064fa9; transform: translateY(-1px); box-shadow: 0 6px 14px #0758b933, inset 0 1px 1px #ffffff40 }
   button.danger:hover { background: #ba2436; color: white }
+  .metric-card:hover, .cmd-kpi:hover { transform: translateY(-2px); box-shadow: var(--shadow-card) }
   .registry .row:hover::before { background: var(--hover) }
   .row:hover > svg { transform: translateX(3px) }
   .crumbs a:hover { text-decoration: underline }
@@ -1074,7 +1146,7 @@ form .actions { margin-top: 6px; justify-content: flex-end }
   .crumbs { flex: 1 }
 }
 @media (max-width: 720px) {
-  :root { --pad: 16px }
+  :root, [data-theme="light"] { --pad: 16px }
   .content { padding: 0 14px max(34px,env(safe-area-inset-bottom)) }
   .page-title { gap: 14px; margin: 22px 0 18px }
   h1 { font-size: 27px }
@@ -1337,7 +1409,7 @@ form .actions { margin-top: 6px; justify-content: flex-end }
   box-shadow: 0 18px 50px rgba(8, 30, 66, 0.24);
   overflow: hidden;
 }
-:root[data-theme="dark"] .bell-dropdown {
+:root[data-theme="dark"] .bell-dropdown, [data-theme="dark"] .bell-dropdown {
   box-shadow: 0 18px 54px rgba(0, 0, 0, 0.52);
 }
 .bell-head {
