@@ -52,6 +52,7 @@ clients:['portal','office'].map(clientId=>({clientId,publicClient:true,enabled:t
 import {chmodSync} from "node:fs"
 chmodSync(root+"/users",0o755)
 for(const f of ["subjects","profiles"]) chmodSync(root+"/users/"+f+".json",0o644)
+chmodSync(root+"/realm.json",0o644)
 const openssl=(...args)=>execFileSync('openssl',args,{stdio:'ignore',cwd:root+'/tls'})
 openssl('req','-x509','-newkey','rsa:3072','-nodes','-keyout','ca.key','-out','ca.crt','-days','60','-subj','/CN=Sever lab CA','-addext','basicConstraints=critical,CA:TRUE','-addext','keyUsage=critical,keyCertSign,cRLSign')
 openssl('req','-newkey','rsa:2048','-nodes','-keyout','server.key','-out','server.csr','-subj','/CN=portal.sever.net')

@@ -31,7 +31,7 @@ services:
       meridian-init: {condition: service_completed_successfully}
   api:
     environment:
-      VPN_ENDPOINT: "${VPN_ENDPOINT:-203.0.113.10:51828}"
+      VPN_ENDPOINT: "${VPN_ENDPOINT:-198.51.100.10:51828}"
       VPN_SERVER_PUBKEY: "${VPN_SERVER_PUBKEY:-}"
       ASSISTANT_URL: "${ASSISTANT_URL:-}"
       ASSISTANT_MODEL: "${ASSISTANT_MODEL:-}"

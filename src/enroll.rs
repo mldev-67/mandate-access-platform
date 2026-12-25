@@ -1,32 +1,57 @@
 use super::*;
 use base64::engine::general_purpose::STANDARD as STD64;
-use std::sync::{Mutex, OnceLock};
-use std::time::{Duration, Instant};
 
 const ALPHABET: &[u8] = b"ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
 
-static RATE: OnceLock<Mutex<HashMap<String, Vec<Instant>>>> = OnceLock::new();
+const RATE_MAX_ATTEMPTS: i32 = 10;
 
-fn rate_limit(key: &str) -> Result<()> {
-    let map = RATE.get_or_init(|| Mutex::new(HashMap::new()));
-    let mut guard = map
-        .lock()
-        .map_err(|_| Error(500, "Ошибка ограничения запросов"))?;
-    let now = Instant::now();
-    let window = Duration::from_secs(60);
-    if guard.len() > 2048 {
-        guard.retain(|_, ts| ts.iter().any(|t| now.duration_since(*t) < window));
+fn sha256_hex(bytes: &[u8]) -> String {
+    let digest = Sha256::digest(bytes);
+    let mut hex = String::with_capacity(64);
+    for b in digest {
+        use std::fmt::Write;
+        let _ = write!(&mut hex, "{b:02x}");
     }
-    let entry = guard.entry(key.to_string()).or_default();
-    entry.retain(|t| now.duration_since(*t) < window);
-    if entry.len() >= 10 {
+    hex
+}
+
+fn enforce_attempt_limit(attempts: i32) -> Result<()> {
+    if attempts > RATE_MAX_ATTEMPTS {
         return Err(Error(
             429,
             "Слишком много попыток активации. Подождите минуту",
         ));
     }
-    entry.push(now);
     Ok(())
+}
+
+async fn rate_limit(db: &mut PgConnection, key: &str) -> Result<()> {
+    let key_hash = sha256_hex(key.trim().as_bytes());
+    let attempts: i32 = scalar(
+        "INSERT INTO enroll_rate_limit(key, attempts, window_start)
+         VALUES ($1, 1, now())
+         ON CONFLICT (key) DO UPDATE
+           SET attempts = CASE
+                 WHEN now() - enroll_rate_limit.window_start >= interval '60 seconds' THEN 1
+                 ELSE enroll_rate_limit.attempts + 1
+               END,
+               window_start = CASE
+                 WHEN now() - enroll_rate_limit.window_start >= interval '60 seconds' THEN now()
+                 ELSE enroll_rate_limit.window_start
+               END
+         RETURNING attempts",
+    )
+    .bind(&key_hash)
+    .fetch_one(&mut *db)
+    .await?;
+
+    if attempts == 1 {
+        q("DELETE FROM enroll_rate_limit WHERE now() - window_start > interval '10 minutes'")
+            .execute(&mut *db)
+            .await?;
+    }
+
+    enforce_attempt_limit(attempts)
 }
 
 fn generate_code() -> String {
@@ -56,13 +81,7 @@ fn hash_code(raw: &str) -> Result<String> {
     if normalized.len() < 12 || normalized.len() > 32 {
         return Err(Error(422, "Проверьте формат кода активации"));
     }
-    let digest = Sha256::digest(normalized.as_bytes());
-    let mut hex = String::with_capacity(64);
-    for b in digest {
-        use std::fmt::Write;
-        let _ = write!(&mut hex, "{b:02x}");
-    }
-    Ok(hex)
+    Ok(sha256_hex(normalized.as_bytes()))
 }
 
 fn validate_wg_pubkey(raw: &str) -> Result<String> {
@@ -291,7 +310,9 @@ pub async fn redeem(
         .next()
         .unwrap_or("unknown")
         .trim();
-    rate_limit(client_ip)?;
+    let mut conn = db.acquire().await?;
+    rate_limit(&mut conn, client_ip).await?;
+    drop(conn);
 
     let code_hash = hash_code(body["code"].as_str().unwrap_or_default())?;
     let pubkey = validate_wg_pubkey(body["publicKey"].as_str().unwrap_or_default())?;
@@ -370,5 +391,15 @@ mod tests {
         assert!(validate_wg_pubkey(&STD64.encode([0u8; 32])).is_err());
         assert!(validate_wg_pubkey("not-a-key").is_err());
         assert!(validate_wg_pubkey(&STD64.encode([1u8; 16])).is_err());
+    }
+
+    #[test]
+    fn rate_limit_boundary() {
+        assert!(enforce_attempt_limit(1).is_ok());
+        assert!(enforce_attempt_limit(RATE_MAX_ATTEMPTS).is_ok());
+        assert!(matches!(
+            enforce_attempt_limit(RATE_MAX_ATTEMPTS + 1),
+            Err(Error(429, _))
+        ));
     }
 }

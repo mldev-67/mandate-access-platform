@@ -74,9 +74,22 @@ export interface PortalSnapshot {
   alerts: PortalAlert[]
 }
 
+let fallbackIdempotencyCounter = 0
+
 export function createIdempotencyKey(prefix = 'mob'): string {
-  const rand = Math.random().toString(36).slice(2, 10)
-  return `${prefix}-${Date.now()}-${rand}`
+  const cryptoApi = globalThis.crypto
+  if (typeof cryptoApi?.randomUUID === 'function') {
+    return `${prefix}-${cryptoApi.randomUUID()}`
+  }
+  if (typeof cryptoApi?.getRandomValues === 'function') {
+    const bytes = new Uint8Array(8)
+    cryptoApi.getRandomValues(bytes)
+    const hex = Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('')
+    return `${prefix}-${Date.now()}-${hex}`
+  }
+  // Last-resort counter fallback only when Web Crypto CSPRNG is completely absent
+  fallbackIdempotencyCounter = (fallbackIdempotencyCounter + 1) % 0x100000000
+  return `${prefix}-${Date.now()}-${fallbackIdempotencyCounter.toString(16).padStart(8, '0')}`
 }
 
 export class SeverApiClient {
@@ -130,14 +143,34 @@ export class SeverApiClient {
         signal: controller.signal,
       })
 
-      if (response.status === 401) {
-        throw new ApiError('Сессия истекла. Выполните повторный вход с 2FA.', 401, 'UNAUTHORIZED')
-      }
-      if (response.status === 405) {
-        throw new ApiError('Операция запрещена: журнал аудита доступен только для добавления (append-only).', 405, 'METHOD_NOT_ALLOWED')
-      }
       if (!response.ok) {
-        throw new ApiError(`Ошибка сервера (${response.status}).`, response.status, 'SERVER')
+        let serverMessage: string | undefined
+        try {
+          const body = (await response.json()) as { message?: unknown }
+          if (typeof body?.message === 'string' && body.message.trim()) {
+            serverMessage = body.message.trim()
+          }
+        } catch {
+          // Ignore non-JSON error body
+        }
+        if (response.status === 401) {
+          throw new ApiError(
+            serverMessage ?? 'Сессия истекла. Выполните повторный вход с 2FA.',
+            401,
+            'UNAUTHORIZED',
+          )
+        }
+        if (response.status === 405) {
+          throw new ApiError(
+            serverMessage ?? 'Операция запрещена: журнал аудита доступен только для добавления (append-only).',
+            405,
+            'METHOD_NOT_ALLOWED',
+          )
+        }
+        throw new ApiError(serverMessage ?? `Ошибка сервера (${response.status}).`, response.status, 'SERVER')
+      }
+      if (response.status === 204) {
+        return undefined as T
       }
       return (await response.json()) as T
     } catch (err) {
@@ -159,11 +192,11 @@ export class SeverApiClient {
     const controller = new AbortController()
     const timer = setTimeout(() => controller.abort(), 3500)
     try {
-      const res = await fetch(`${this.baseUrl}health`, {
+      const res = await fetch(`${this.baseUrl}me`, {
         method: 'GET',
         signal: controller.signal,
       })
-      return res.ok
+      return res.status === 200 || res.status === 401 || res.status === 403
     } catch {
       return false
     } finally {
@@ -171,11 +204,12 @@ export class SeverApiClient {
     }
   }
 
-  async login(payload: LoginRequest): Promise<UserSession> {
-    return this.request<UserSession>('auth/login', {
-      method: 'POST',
-      body: JSON.stringify(payload),
-    })
+  async login(_payload: LoginRequest): Promise<UserSession> {
+    throw new ApiError(
+      'Боевой вход выполняется через браузер (Keycloak OIDC).',
+      405,
+      'METHOD_NOT_ALLOWED',
+    )
   }
 
   async me(): Promise<UserSession> {
@@ -217,15 +251,15 @@ export class SeverApiClient {
     managerNote: string,
   ): Promise<Mandate> {
     return this.request<Mandate>(
-      `orgs/${encodeURIComponent(orgId)}/mandates/${encodeURIComponent(mandateId)}/manager-approve`,
-      { method: 'POST', body: JSON.stringify({ managerNote }) },
+      `orgs/${encodeURIComponent(orgId)}/mandates/${encodeURIComponent(mandateId)}/approve`,
+      { method: 'POST', body: JSON.stringify({ comment: managerNote }) },
       { 'Idempotency-Key': createIdempotencyKey('mandate-mgr') },
     )
   }
 
   async approveMandateByLegal(orgId: string, mandateId: string): Promise<Mandate> {
     return this.request<Mandate>(
-      `orgs/${encodeURIComponent(orgId)}/mandates/${encodeURIComponent(mandateId)}/legal-approve`,
+      `orgs/${encodeURIComponent(orgId)}/mandates/${encodeURIComponent(mandateId)}/approve`,
       { method: 'POST', body: JSON.stringify({}) },
       { 'Idempotency-Key': createIdempotencyKey('mandate-leg') },
     )
@@ -239,9 +273,9 @@ export class SeverApiClient {
     )
   }
 
-  async signMandateByDirector(orgId: string, mandateId: string): Promise<Mandate> {
+  async signMandateByDirector(orgId: string, powerId: string): Promise<Mandate> {
     return this.request<Mandate>(
-      `orgs/${encodeURIComponent(orgId)}/mandates/${encodeURIComponent(mandateId)}/sign`,
+      `orgs/${encodeURIComponent(orgId)}/powers/${encodeURIComponent(powerId)}/sign`,
       { method: 'POST', body: JSON.stringify({}) },
       { 'Idempotency-Key': createIdempotencyKey('mandate-sign') },
     )
@@ -257,7 +291,7 @@ export class SeverApiClient {
 
   async confirmDismissalSecurity(orgId: string, caseId: string): Promise<DismissalCase> {
     return this.request<DismissalCase>(
-      `orgs/${encodeURIComponent(orgId)}/dismissals/${encodeURIComponent(caseId)}/security-confirm`,
+      `orgs/${encodeURIComponent(orgId)}/cases/${encodeURIComponent(caseId)}/confirm-security`,
       { method: 'POST', body: JSON.stringify({}) },
       { 'Idempotency-Key': createIdempotencyKey('dis-sec') },
     )

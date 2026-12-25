@@ -6,14 +6,9 @@ use std::process::Command;
 use std::time::Duration;
 
 pub const TUNNEL_NAME: &str = "SeverVPN";
-#[cfg(has_embedded_ca)]
 pub const EMBEDDED_CA_PEM: &str = include_str!("../assets/SeverLabCA.crt");
-#[cfg(not(has_embedded_ca))]
-pub const EMBEDDED_CA_PEM: &str = "";
-#[cfg(all(windows, has_embedded_wg_msi))]
+#[cfg(windows)]
 const EMBEDDED_WG_MSI: &[u8] = include_bytes!("../assets/win/wireguard-amd64.msi");
-#[cfg(all(windows, not(has_embedded_wg_msi)))]
-const EMBEDDED_WG_MSI: &[u8] = &[];
 
 #[derive(Debug, Clone, Default)]
 pub struct DiagResult {
@@ -71,10 +66,6 @@ pub fn install_embedded_wireguard() -> Result<String, String> {
     }
     let dir = app_data_dir().join("tmp");
     let _ = fs::create_dir_all(&dir);
-    if EMBEDDED_WG_MSI.is_empty() {
-        open_wireguard_download();
-        return Err("В открытой сборке MSI не встроен — открыта официальная страница загрузки WireGuard".into());
-    }
     let msi_path = dir.join("wireguard-amd64.msi");
     fs::write(&msi_path, EMBEDDED_WG_MSI)
         .map_err(|e| format!("Не удалось распаковать установщик WireGuard: {e}"))?;
@@ -445,8 +436,8 @@ pub fn run_diagnostics(profile: Option<&VpnProfile>) -> DiagResult {
     let wg_ok = wireguard_available();
     let endpoint = profile
         .map(|p| p.endpoint.clone())
-        .unwrap_or_else(|| "203.0.113.10:51828".into());
-    let host = endpoint.split(':').next().unwrap_or("203.0.113.10");
+        .unwrap_or_else(|| "198.51.100.10:51828".into());
+    let host = endpoint.split(':').next().unwrap_or("198.51.100.10");
     let gw_resolved = format!("{host}:22").to_socket_addrs().ok().and_then(|mut i| i.next());
     let gw_ok = match gw_resolved {
         Some(sa) => {

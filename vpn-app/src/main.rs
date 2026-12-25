@@ -93,7 +93,7 @@ impl SeverVpnApp {
                 "Нужен wg-quick".into()
             },
             gateway_ok: false,
-            gateway_detail: "203.0.113.10".into(),
+            gateway_detail: "198.51.100.10".into(),
             tunnel_https_ok: false,
             tunnel_https_detail: "portal.sever.net".into(),
             ca_saved: true,
@@ -570,7 +570,7 @@ impl SeverVpnApp {
             )
         } else {
             (
-                "203.0.113.10".into(),
+                "198.51.100.10".into(),
                 "—".into(),
                 "Нет",
                 p.subtle,

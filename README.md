@@ -1,57 +1,90 @@
-# Север
+# Sever
 
-Учебный портал холдинга. В начальном наборе 3 компании, 26 подразделений, 28 назначений и 13 ролей. В Томске находится управляющая компания, в Новосибирске — логистическая, в Кемерове — снабженческая. Один человек может работать в нескольких компаниях. Данные и права сотрудника зависят от его назначения в выбранной компании. Стенд использует вымышленные сведения. Обмен с ФНС, удостоверяющим центром и действия в ELMA учебные. Сервис не отправляет документы в госорганы и не создаёт юридически значимые подписи.
+Corporate authority, mandate (MChD), seal, and access management platform for multi-entity holdings.
 
-## Открыть работающий стенд
+> **Disclaimer:** This is a demonstration and training platform using synthetic data. Integrations with the Federal Tax Service (FNS), certification authorities, and external document management systems are simulated. The service does not transmit documents to government agencies or issue legally binding qualified electronic signatures.
 
-В каталоге sever выполните команду для нужной роли. Для каждой роли откройте отдельное окно терминала.
+---
 
-```sh
-node tests/demo.mjs maria
+## Key Capabilities
+
+- **Multi-entity holding & PostgreSQL RLS:** Models holding companies with multiple legal entities, departments, and cross-company employment (separating the person, employment contract, and individual position assignments). Tenant isolation is enforced directly at the database level via PostgreSQL Row-Level Security (`portal_web` runs without superuser or `BYPASSRLS` privileges).
+- **Digital Mandates (MChD):** End-to-end approval workflow (`Employee → Department Manager → Legal Counsel → Director → FNS receipt simulation`). Direct return-for-revision to the employee skips redundant re-approvals; server-side XML generation; no direct reissue of active mandates.
+- **Smart Dismissal & Revocation:** Dismissals route to the director **only** when the employee holds active or pending mandates; otherwise offboarding starts automatically. Internal access and seals are blocked immediately even during FNS outages, with idempotency keys and optimistic locking (`version`) preventing duplicates and race conditions. Includes single-page printable **Form T-8** PDF generation and a progressive **interactive authority graph**.
+- **HR & Employee Workflows:**
+  - Leave requests (**vacation, maternity, sick leave**) from the personal cabinet for all roles except `director`, `hr`, and `legal` — confirming scans (PDF/PNG/JPEG, verified via magic bytes, max 2 MiB) are **required** for sick and maternity leave. HR approves or rejects with a mandatory reason.
+  - Authority withdrawal requests (`request-revoke` / `revoke-reject`) sent by HR directly from the employee card to the director without dismissing the employee.
+  - Physical seal custody tracking (legal department storage, employee seal requests, HR handoff/return, legal confirmation, discrepancy and loss statuses).
+  - Eight career-move workflows (position changes, cross-company transfers, additional positions) with strict prohibition on self-approval.
+- **Exception-Based Security (InfoSec):** Unified holding-wide view across all legal entities without re-authentication and without exposing private VPN keys. Clean dismissals complete automatically; InfoSec receives alerts and manual confirmation tasks **only** on real failures or discrepancies (mail delivery failure, FNS outage/lost response, missing/lost seal).
+- **N.I.K.A. AI Assistant:** Local `Qwen 3.5 (4B)` via Ollama + ChromaDB RAG. Strictly separates public knowledge-base Q&A (`mode: qa`, returning clickable document links without exposing internal `KB-`/`LAW-` IDs) from server-side private register checks (`mode: topic`). No personal data, mandates, or chat history are sent to the LLM.
+- **Append-Only Audit Log & Incremental Archive:** Separate `security_log.audit` schema with read-only `audit_reader` and append-only `audit_writer` roles. `audit-copy` performs incremental binary `COPY` (`WHERE id > last_id`) every 5 seconds with automatic count-mismatch fallback and periodic full integrity reconciliation.
+- **Mobile Client & VPN App:** Cross-platform **Expo 52 / React Native** app (`mobile/`) with fail-closed biometric/PIN lock, demo mode, and live API client aligned with backend routes, plus a **WireGuard** desktop VPN client (`vpn-app/`).
+
+---
+
+## Architecture
+
+| Layer | Technology |
+| --- | --- |
+| **Backend API** | Rust, Axum 0.8, Tokio (minimal feature set), SQLx, Reqwest (shared `OnceLock` pool) |
+| **Database** | PostgreSQL with Row-Level Security (`portal_web` non-superuser role) |
+| **Identity & 2FA** | Keycloak 26 (non-root `uid=1000`), OpenID Connect, mandatory TOTP (`CONFIGURE_TOTP`) |
+| **Network & Proxy** | WireGuard VPN (`10.77.0.1`), NGINX with CSP, HSTS, XFO, Permissions-Policy, privacy-safe access logs |
+| **Web Frontend** | React 19, TypeScript (`strict`, zero `any`), Vite 7 (`manualChunks`: `vendor`, `icons`, lazy routes), Manrope font |
+| **Mobile App** | Expo SDK 52, React Native 0.76, TypeScript (`mobile/`) |
+| **AI Assistant** | Local Qwen 3.5 (4B) via Ollama + ChromaDB RAG (or built-in rule fallback) |
+| **Observability & Backup** | Prometheus, Grafana (12 panels), Mailpit, automated `pg_dump` backups with restore rehearsal |
+
+### Repository Layout
+
+```text
+.
+├── .github/workflows/ci.yml   # CI: rustfmt, clippy -D warnings, cargo test, web/mobile checks, hygiene
+├── Cargo.toml / Cargo.lock    # Rust API workspace
+├── compose.yaml               # Local 11-service stack (12 with optional local model)
+├── compose.meridian.yaml      # Multi-entity holding dataset override
+├── docs/verification.md       # Verification & acceptance log
+├── infra/                     # Dockerfiles, NGINX config, Keycloak theme, audit sync, backup, monitoring
+├── mobile/                    # Expo / React Native mobile app (Android, iOS, Web)
+├── src/
+│   ├── main.rs                # Router, shared HTTP client, startup
+│   ├── core/                  # Core infra (auth.rs, read.rs, worker.rs, metrics.rs, notify.rs)
+│   ├── sql/                   # Schema, RLS policies, and seed datasets (7 .sql files)
+│   ├── commands/              # Domain handlers (mod.rs, validate.rs, office.rs, cases.rs, tests.rs)
+│   ├── hr_moves/              # Personal cards & career moves (mod.rs, personal_cards.rs, moves.rs, tests.rs)
+│   ├── leave.rs               # Vacation/maternity/sick requests with magic-byte scan validation
+│   ├── assistant.rs           # N.I.K.A. RAG & private portal check routing
+│   ├── enroll.rs              # One-time VPN invite activation with bounded rate limiting
+│   ├── counterparty.rs        # Art. 189 Civil Code counterparty notices & RPA revocation tasks
+│   ├── workspace.rs           # Internal mail, chats, meetings, and file sharing
+│   └── admin.rs               # Admin account/session management
+├── tests/
+│   ├── accept / accept-meridian / demo.mjs
+│   ├── e2e/                   # 13 Playwright & integration .mjs scripts
+│   └── checks/                # 5 shell scripts (RLS, audit SQL, VPN client, offices)
+├── vpn-app/                   # Desktop WireGuard VPN client (Rust)
+└── web/src/                   # React + TypeScript + Vite web portal
+    ├── main.tsx               # Entry point and routing
+    ├── api/                   # http.ts, http.test.ts, model.ts
+    ├── app/                   # chrome.tsx, ErrorBoundary.tsx, themeWave.ts
+    ├── components/            # Shared UI (ui, formFields, NotificationsBell, Notify, Fns)
+    ├── features/              # Domain views (mandates, dismissal, seals, hr, security, dashboards, workspace, assistant, ops)
+    └── styles/                # style.css, administration.css, audit.css, workspace.css
 ```
 
-Команда открывает Chromium через персональный туннель WireGuard. Введите логин из команды и соответствующий пароль из локального файла `.local/passwords.json`. При первом входе отсканируйте QR-код приложением для одноразовых кодов и подтвердите привязку. Следующие входы требуют пароль и свежий код. Закройте окно, чтобы остановить временный VPN-клиент. У разных сотрудников разные профили. Открывать один профиль в двух клиентах одновременно не следует.
+---
 
-| Логин | Кто входит | Что показать |
-| --- | --- | --- |
-| maria | Мария Ким, сотрудник | Заявка на МЧД, ответ юристу, договор № 18 |
-| lawyer | Елена Белова, юрист управляющей компании | Проверка текста, возврат или передача директору |
-| mikhail | Михаил Антонов, директор | Подпись по карточке и отзыв доверенности |
-| irina | Ирина Соколова, кадры | Реестр, приём, увольнение, исправление, возврат печати |
-| denis | Денис Лебедев, информационная безопасность | Проверки, журнал, устройства и состояние имитатора ФНС |
-| anna | Анна Ветрова, закупки | МЧД-2048, печать ПЧ-017, подписание и согласование |
-| ivan | Иван Титов | Два работодателя, раздельные права |
-| support | Олег Миронов, ИТ | Обращения и техника |
-| pavel, olga, lawyer2 | Склад, директор и юрист в Новосибирске | Отгрузка и права логистической компании |
-| vera, lidia, ilya, lawyer3 | Приёмка, бухгалтер, директор и юрист в Кемерове | Приёмка и сверка |
-| staff10 | Максим Власов, системный администратор | Учётные записи, завершение сеанса портала и отзыв ключа устройства |
-| staff11 | Виктория Данилова, администратор БД | Состояние PostgreSQL, результаты копирования и Grafana |
-| staff12 | Антон Крылов, руководитель закупок | Сотрудники отдела и согласование доступа |
-| auditor | Аудитор | Журнал в пределах своей роли |
+## Quick Start (Local Stack)
 
-## Показ за пять минут
+### Prerequisites
 
-1. У Марии уже есть документ на подпись для договора поставки. Для показа новой заявки откройте её кабинет и укажите другие полномочия, например получение комплектующих по накладной. Укажите срок и цель.
-2. Юрист открывает карточку. Верните заявку с пояснением «Укажите номер накладной». Исправьте текст у Марии. Юрист нажимает «Одобрить и передать на подпись». У Михаила появляется готовая карточка. Сервер сам формирует XML.
-3. Михаил сверяет текст и нажимает «Подписать». В обычном режиме ответ имитатора приходит через 3–5 секунд. В кабинетах нет кнопки смены роли.
-4. Откройте сеанс Анны. В отдельном окне войдите как denis и в «Контроле ИБ» выберите «Ответ потерян». Попробуйте подписать договор. Подписание запрещено, просмотр и работа кадров продолжаются.
-5. Ирина выбирает Анну в Томске. Введите номер из приказа ДЕМО-0148. Увольнение закрывает доступ. Михаил отправляет отзыв, Ирина принимает ПЧ-017. Внешний результат пока неизвестен. Покажите открытое дело и верните режим «Работает». После сверки квитанции задача закрывается без повторного нажатия. Личная ЭП остаётся у Анны.
+- Docker with Compose and Linux WireGuard kernel support (on macOS, provided by Docker Desktop)
+- Node.js 22+ and npm
+- OpenSSL 3
+- Rust toolchain (only needed for local builds/tests outside Docker)
 
-Будущий приказ можно отменить. Если ошибку обнаружили после увольнения, кадры подают исправление, которое проверяет ИБ. Дождитесь закрытия задач. После одобрения на стенде доступен новый профиль `node tests/demo.mjs anna-replacement` с логином anna, если у сотрудника не было другого активного профиля. Предыдущий профиль и отозванная МЧД не оживают. Для повторной выдачи нужна новая заявка. На стенде зарезервирован один сменный профиль на человека.
-
-## Что ещё показать
-
-- Войдите как `maria`. В «Помощнике» напишите «Мне нужен складской журнал». Посмотрите результат проверки и откройте черновик. До явной отправки заявки в очереди нет. В отделе Марии нет назначенного руководителя, поэтому запрос идёт директору и затем в ИБ.
-- Для `anna` тот же запрос сначала попадёт к руководителю закупок `staff12`. Далее решение принимают директор и ИБ. Заявки на доверенность всегда идут юристу и директору. Согласование обычных доступов и выдача МЧД — разные процессы.
-- В разделе «Структура компании» раскройте «Закупки». Кадры могут создавать отделы, менять подчинение и переводить обычных сотрудников внутри компании. Если у человека остались печать или действующие полномочия, сначала разберитесь с ними. При переводе прежние доступы закрываются.
-- В «Общении и файлах» есть личные сообщения, чаты отдела и компании, встречи с одним приглашённым, загрузка и выдача файлов. Возьмите два профиля одной компании. Поделитесь файлом, откройте его у получателя, отзовите доступ и повторите скачивание. Уже скачанную копию портал не стирает. Поддерживаются TXT, PDF, PNG и JPEG до 512 КБ, всего до 64 файлов и 8 МБ на назначение. Файлы хранятся в PostgreSQL. Антивируса нет.
-- Для показа поставки Анна подписывает договор № 18. Павел отгружает 32 палеты. Вера принимает 31. До оформления корректировки Лидия не может завершить сверку. Этот показ проводите до увольнения Анны.
-- В «Увольнениях» кадры проверяют доставку уведомления. Для Анны и Марии подготовлены вымышленные личные адреса в домене example.test. Письма остаются в Mailpit. При отсутствии контакта или после трёх неудачных попыток кадровик вручает уведомление лично и записывает номер подтверждения. Отправка в Mailpit не доказывает прочтение.
-- В профиле `staff10` доступны устройства и сеансы портала. Управление собственным сеансом через админский список и чужими устройствами при нескольких работодателях ограничено. В профиле `staff11` доступны показатели базы и десять последних отчётов о копировании. Консоли SQL и управления ролями в этих кабинетах нет.
-
-## Первый запуск на отдельной машине
-
-Нужны Docker с Compose и поддержкой WireGuard в ядре Linux, Node.js 24 или совместимая версия, npm и OpenSSL 3. На Mac используется Linux внутри Docker Desktop. В каталоге sever выполните следующие команды.
+### Launch
 
 ```sh
 ./run
@@ -60,81 +93,104 @@ node tests/demo.mjs maria
 node tests/demo.mjs irina
 ```
 
-Чтобы включить локальную модель, выполните `./infra/fetch-model` перед первой сборкой или `./infra/fetch-model && ./run up -d` после запуска. Для загрузки нужны curl и shasum. Скрипт проверяет контрольную сумму весов. Файл модели в поставку не входит. В изолированной сети llama.cpp запускает Qwen2.5 0.5B. Модель получает текст вопроса и выбирает одну из четырёх тем либо сообщает, что тема неизвестна. При недоступности модели работают встроенные правила и кнопки выбора темы. Возможны ошибки классификации. Помощник не выдаёт права, не подписывает документы и не отправляет заявки.
+Each `node tests/demo.mjs <login>` command opens Chromium through an isolated WireGuard profile. On first login, scan the QR code in an authenticator app (TOTP) and enter the generated 6-digit code. Generated credentials are stored strictly inside `.local/passwords.json` (never committed).
 
-При первом запуске создаются сертификаты, пароли и профили устройств. Дождитесь завершения импорта Keycloak. Повторный запуск сервисов без пересборки выполняет `./run up -d`. Команда `./run stop` сохраняет данные. Параметры первого запуска и том PostgreSQL должны оставаться согласованными. Не удаляйте каталог .local у действующего стенда. Не публикуйте его, QR-коды, cookie или архивы базы. В исходниках нет секретов для входа.
+- `./run up -d` — restart services without rebuilding.
+- `./run stop` — stop services while preserving volumes.
+- Never commit or publish `.local/`, QR codes, session cookies, or database dumps.
 
-## Как устроен обмен
-
-Снаружи локального стенда опубликован только UDP-порт WireGuard на 127.0.0.1. NGINX принимает соединения на адресе туннеля 10.77.0.1. Локальный запускатор использует временный прокси внутри контейнера VPN для служебных адресов. На портале есть отдельная проверка устройства, логина и назначения. Keycloak отвечает за вход по OpenID Connect и одноразовый код. React обращается к Rust API. PostgreSQL хранит документы, права, журнал и очередь. Mailpit перехватывает учебные уведомления. Офисы разделены на три сети Docker. Клиенты в них подключаются через тот же VPN. Отключение офиса в интерфейсе имитирует сбой его приложения. Это отдельная проверка от разрыва самого туннеля.
-
-При запуске `audit-init` готовит роли и журнал, `migrate` обновляет схему под ролью `portal`. Затем API подключается как `portal_web` без привилегий суперпользователя и обхода Row Level Security. На 20 таблицах действуют ограничения по компании текущей транзакции. Служебные таблицы, представления для входа, доставки и межфирменных операций имеют отдельные правила доступа. Полный список указан в `src/isolation.sql`.
-
-Заявление на отзыв и номер операции сохраняются до ответа пользователю. HTTP 202 означает приём в обработку. В фоне задачи Tokio читают очередь и сверяют квитанции по номеру операции. Через 5 и 30 секунд, затем через 2, 10 и 30 минут проводятся повторные проверки. Далее интервал составляет 30 минут. Переключение имитатора в «Работает» запускает внеочередную проверку.
-
-В режиме «Нет связи» пакет ожидает отправки. В режиме «Ответ потерян» имитатор уже сохранил результат. До сверки статус в портале остаётся неподтверждённым. В обоих режимах новые подписи договоров и выпусков МЧД запрещены на сервере. Отзывы принимаются. Это внутреннее правило стенда. Внешняя доверенность может по-прежнему действовать. Уведомления контрагентам и юридические действия от имени компании портал не выполняет.
-
-## Мониторинг и восстановление
-
-Из кабинета администратора БД или службы ИБ откройте Grafana через [панель инфраструктуры](https://portal.sever.net/monitor/d/sever/overview) в том же браузере. NGINX проверяет действующую сессию. На 12 панелях видны состояние портала, очереди и копий. Prometheus проверяет доступность API, срок последней копии, сбои обмена с имитатором, неподтверждённые действия VPN и попытки изменить журнал. Внешней рассылки тревог нет.
-
-Сервис `backup` создаёт два дампа PostgreSQL, проверяет их чтение, записывает контрольные суммы и ждёт десять минут до следующей копии. При ошибке повторяет через 15 секунд. В томе `snapshots` остаются копии примерно за три дня. Роль `backup_reader` может читать данные всех компаний, её пароль недоступен процессу API.
-
-Команда `./infra/backup/rehearse` делает свежую копию, сохраняет её в закрытый каталог `.local/recovery-…` и восстанавливает обе базы в отдельном контейнере без сети. Обработчик проверяет срок увольнения, отозванные устройства, ограничения журнала и отсутствие старых сессий портала. Действующая база не заменяется. Личные ключи, настройки из .local и отдельная база архива ИБ в эти дампы не входят. Для реального восстановления нужны их отдельные защищённые копии, сброс сеансов Keycloak и сверка изменений после даты снимка.
-
-## Проверки
-
-Установите Chromium по инструкции выше. Из каталога sever запустите одну команду.
+### Optional Local Model
 
 ```sh
-./tests/accept quick
+./infra/fetch-model && ./run up -d
 ```
 
-Быстрый прогон создаёт временный проект Docker с новыми паролями и базами, проверяет доступ к данным, ограничения журнала, сети трёх офисов, мониторинг, копии и помощника без модели. При завершении удаляет свои тестовые тома и временный каталог. Нужен запас адресов для девяти сетей Docker. Запускайте один прогон за раз.
+Verifies model weight checksums and launches the local model inside an isolated network. If the model is unavailable, built-in rule routing and private portal checks remain operational.
 
-Для полного набора используйте `./tests/accept`. Отдельно доступны `./tests/accept business` для МЧД, поставки и VPN и `./tests/accept security` для кадровых операций, журналов, файлов, восстановления и прав. Сценарии меняют данные и привязывают тестовые вторые факторы. Браузерные тесты отказываются выполнять такие операции в основном проекте. Обычная команда `node tests/demo.mjs irina --headless` проверяет только страницу входа. Результаты собраны в [протоколе](Проверки.md).
+---
 
-## Границы стенда
+## Demo Roles (Base 3-Entity Dataset)
 
-Серверы филиалов и рабочие станции в офисах заменены локальными сетями и контейнерами. На основной машине работают 12 постоянных сервисов с моделью или 11 без неё. Внутренние сообщения, календарь и файлы реализованы в портале. Отдельных FreeIPA, Nextcloud, корпоративного почтового сервера и S3 нет. Имитатор ФНС и обработчик живут в одном процессе, квитанции и очередь хранятся в одной базе. Режим сбоя задаёт ИБ вручную. Нет подключения к промышленной ELMA, ФНС, УЦ и средствам квалифицированной подписи. Нагрузочный прогон на 10 000 назначениях, восстановление по журналу WAL, проверка удалённой площадки и юридическая приёмка не проводились. Профили и учебные пароли создаются на машине организатора. Для реальных сотрудников нужны отдельная выдача ключей на устройствах и проверка инфраструктуры.
+| Login | Role | Key Flows |
+| --- | --- | --- |
+| `maria` | Employee (Tomsk) | Mandate requests, leave requests, seal requests, Contract #18 |
+| `lawyer` | Legal Counsel | Review wording, return directly to employee, or approve for director |
+| `mikhail` | Director | One-click XML mandate signing, revocation, dismissal approval |
+| `irina` | HR | Registry, hiring, dismissal, T-8 PDF, leave queue, seal handoff, power revoke requests |
+| `denis` | InfoSec | Holding-wide oversight, audit log, devices, FNS outage simulator |
+| `anna` | Procurement | Active MChD-2048, seal PC-017, signing and approval |
+| `ivan` | Dual-Employer User | Two legal entities with isolated permissions |
+| `support` | IT Support | Tickets and equipment |
+| `pavel`, `olga`, `lawyer2` | Novosibirsk Entity | Logistics shipment and entity-scoped rights |
+| `vera`, `lidia`, `ilya`, `lawyer3` | Kemerovo Entity | Receiving and accounting reconciliation |
+| `staff10` | Sysadmin | Accounts, session termination, device key revocation |
+| `staff11` | DBA | PostgreSQL health, backup reports, Grafana |
+| `staff12` | Dept. Manager | Team overview and access request approval |
+| `auditor` | Auditor | Read-only event log within role scope |
 
-## Журнал событий
+---
 
-В меню «Журнал событий» у ИБ и аудитора видны события выбранной компании. Кнопка «Обновить» запрашивает последние 100 записей. «Показать более ранние» открывает предыдущую страницу. Каждое чтение оставляет свою запись, она видна при следующем обновлении. У ИТ, кадров, директора и сотрудников доступа к этому разделу нет. У поддержки, системного администратора и администратора БД нет доступа к журналу через портал.
+## Key Workflows to Demo
 
-Портал записывает вход и явный выход по активным компаниям, выполненные команды, отказы по ролям при выполнении команд, события обработки МЧД, чтение журнала и отказы в чтении. Попытка изменить журнал через POST, PATCH, PUT или DELETE под действующей учётной записью для собственной компании получает HTTP 405 и отдельную запись. В журнал не попадают пароли, одноразовые коды, токены сессий или содержимое запроса целиком. Ошибки ввода пароля на стороне Keycloak, системные команды хоста и действия администратора в консоли СУБД этим журналом не охватываются.
+1. **Mandate Lifecycle:** Submit a new mandate request as `maria`, return it with a remark as `lawyer`, fix it as `maria` (goes straight back to `lawyer`), approve, and sign as `mikhail`. FNS receipt confirmation arrives in ~3–5 seconds.
+2. **FNS Outage & Resilience:** Switch FNS mode to *Lost response* or *Offline* as `denis` (InfoSec). Signing is blocked server-side, revocations queue safely with exponential backoff (`5s`, `30s`, `2m`, `10m`, `30m`), and switching back to *Online* reconciles pending operations automatically without duplicate execution.
+3. **Dismissal & Authority Graph:** Initiate dismissal for `anna` as `irina`. If active mandates exist, the director receives the dismissal request; otherwise offboarding starts automatically. Open the **interactive authority graph** to watch permissions deactivate progressively and export **Form T-8** on a single A4 page.
+4. **Leave Requests & Seal Requests:** Submit a sick or maternity leave request with a PDF/PNG/JPEG scan from an employee's cabinet; approve or reject (with reason) as HR. Request a free seal stored in the legal department from the **Seals** tab.
+5. **InfoSec Exception Model:** Confirm that clean dismissals complete without requiring manual InfoSec approval, while mail failures, FNS outages, and seal discrepancies surface immediately in InfoSec alerts and control queues.
 
-При обновлении с предыдущей версии выполните `./run` в каталоге sever. Сначала сделайте резервную копию PostgreSQL. `audit-init` переносит старую таблицу вместе с номерами и датами в схему `security_log`. Владельцем базы и таблицы становится `postgres`. API подключается как `portal_web`, может читать журнал и добавлять события без указания номера или времени. Учётные записи портала не получают доступ к PostgreSQL. Сервис копирования читает исходный журнал под `audit_reader` и добавляет события в отдельную базу под `audit_writer`. Роли API, миграций, читателя и архивного писателя не могут менять и удалять сохранённые события.
+---
 
-Сервис `audit-copy` делает снимок каждые пять секунд после завершения предыдущей сверки. При обрыве связи он повторяет попытку. Журнал в основной базе сохраняется и при недоступности архива. Сверка всего журнала рассчитана на небольшую учебную базу. При пропаже или изменении уже скопированного события архив оставляет исходную запись, фиксирует расхождение в `discrepancies` и сигнализирует через Docker healthcheck. Новые события продолжают поступать. Внешняя отправка оповещений ИБ пока не подключена.
+## Verification & Tests
 
-Проверки на отдельной установке
+### Fast Local Checks (matching CI)
 
 ```sh
-./run ps
-./tests/audit-sql.sh
-./tests/accept security
-./run exec -T archive psql -U postgres -d archive -c 'TABLE discrepancies'
+# Backend (Rust)
+cargo fmt --check
+cargo clippy --locked --all-targets -- -D warnings
+cargo test --locked
+
+# Web Frontend
+cd web && npm test && npm run lint && npm run build && cd ..
+
+# Mobile Client
+cd mobile && npm run typecheck && npm test && cd ..
+
+# Audit Sync Script
+sh -n infra/audit/sync.sh
 ```
 
-Браузерная проверка использует собственную временную установку. SQL-проверка выполняет команды в транзакции с откатом. Для нестандартной базы передайте ей имя через переменную окружения SEVER_DB.
+Current automated unit test suite:
+- **27** Rust unit tests (`commands`, `hr_moves`, `leave`, `assistant`, `enroll`, `read`, `worker`, `workspace`)
+- **7** Web HTTP/error unit tests (`node:test`)
+- **8** Mobile fail-closed biometric/PIN lock unit tests (`node:test`)
 
-### Отдельная площадка ИБ
+### Full Docker Integration Suite
 
-Два контейнера на общем хосте подходят для демонстрации. Владелец Docker или root на этом хосте может уничтожить оба тома. Для защиты от администратора основного сервера ИБ должна независимо управлять вторым хостом, его секретами, резервными копиями и мониторингом. Администратор портала не должен иметь к ним доступа. Для дополнительного ограничения удаления на самой площадке ИБ понадобится хранилище с блокировкой удаления на срок хранения. На стенде такой блокировки нет.
+```sh
+./tests/accept quick       # Ephemeral isolated stack: RLS, audit, 3 offices, monitoring, backups
+./tests/accept business    # MChD, shipment, VPN workflows
+./tests/accept security    # HR moves, audit immutability, files, backup restore, RBAC
+```
 
-Для отдельного хоста ИБ подготовлен файл `infra/audit/isolated.yaml`. ИБ разворачивает его из доверенной копии вместе с `archive.sql`, `sync.sh` и `sync.sql`. Заранее нужен защищённый сетевой маршрут от контейнера копирования до PostgreSQL через VPN. Ограничьте вход к БД адресом сборщика и учётной записью `audit_reader`. Не открывайте порт PostgreSQL в интернете. На хосте ИБ в отдельном файле с правами 0600 задайте следующие переменные.
+---
 
-| Переменная | Значение |
-|---|---|
-| AUDIT_VPN_NETWORK | Существующая Docker-сеть с маршрутом через VPN |
-| SOURCE_HOST | Внутренний адрес основной базы, порт 5432 |
-| SEVER_DB | Имя основной базы, по умолчанию portal |
-| AUDIT_READER_PASS | Пароль читателя журнала на основном сервере |
-| ARCHIVE_ROOT_PASS, AUDIT_WRITER_PASS | Два новых независимых секрета, созданных на стороне ИБ |
+## Monitoring, Backups & Isolated Audit Host
+
+- **Grafana:** `https://portal.sever.net/monitor/d/sever/overview` (accessible to DBA and InfoSec via active portal session, 12 dashboards).
+- **Backups:** Automated PostgreSQL dumps every 10 minutes with integrity checksums and ~3-day retention. Run `./infra/backup/rehearse` to test non-destructive restore in an isolated offline container.
+- **Isolated Audit Archive:** Deploy `infra/audit/isolated.yaml` on a separate InfoSec-owned host over VPN with its own secrets (`AUDIT_VPN_NETWORK`, `SOURCE_HOST`, `SEVER_DB`, `AUDIT_READER_PASS`, `ARCHIVE_ROOT_PASS`, `AUDIT_WRITER_PASS`):
 
 ```sh
 docker compose --env-file /etc/sever/security.env -f infra/audit/isolated.yaml up -d --wait
 ```
 
-Проверьте поступление событий и контролируйте доступность сборщика со стороны ИБ. Переносить файл `.local/env` с портала на второй хост не нужно. Архив защищает только уже полученные события. Если владелец исходного сервера отключит запись или удалит событие до первой сверки, копия может не появиться. На стенде оба варианта запуска проверены на одной машине в разных проектах Docker. Межсерверное подключение на площадке холдинга ещё не проверялось.
+---
+
+## Known Boundaries (Demo Scope)
+
+- Branch offices and workstations are modeled as isolated Docker networks and containers.
+- FNS, certification authority, and external ECM/ELMA exchanges are simulated locally in PostgreSQL; production deployment requires certified CryptoPro / qualified signature integration and live SMEV/FNS gateways.
+- The mobile client ships with a standalone Android APK build configuration (Expo SDK 52); native iOS IPA requires Apple Developer signing / EAS Build.
+- Cross-server isolated audit hosting and WAL-level point-in-time recovery are documented for production hardening and not enabled in the single-host demo stack.
+- Never deploy with `.local/` credentials from a demo setup; regenerate all secrets and distribute device keys per user.

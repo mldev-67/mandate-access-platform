@@ -92,6 +92,9 @@ export function ArchiveAndSealsScreen() {
       >
         <Pressable
           onPress={() => setSection('archive')}
+          accessibilityRole="tab"
+          accessibilityLabel={`Архив (${filteredArchive.length})`}
+          accessibilityState={{ selected: section === 'archive' }}
           style={[
             styles.segBtn,
             section === 'archive' && {
@@ -111,6 +114,9 @@ export function ArchiveAndSealsScreen() {
         </Pressable>
         <Pressable
           onPress={() => setSection('seals')}
+          accessibilityRole="tab"
+          accessibilityLabel={`Печати (${filteredSeals.length})`}
+          accessibilityState={{ selected: section === 'seals' }}
           style={[
             styles.segBtn,
             section === 'seals' && {
@@ -153,6 +159,9 @@ export function ArchiveAndSealsScreen() {
                 <Pressable
                   key={cat}
                   onPress={() => setCategory(cat)}
+                  accessibilityRole="button"
+                  accessibilityLabel={`Категория архива: ${ARCHIVE_CATEGORY_LABELS[cat]}`}
+                  accessibilityState={{ selected: active }}
                   style={[
                     styles.chip,
                     {

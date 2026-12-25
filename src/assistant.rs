@@ -14,10 +14,12 @@ approval — согласование заявки на закупку; \
 unknown — всё остальное. \
 Никаких пояснений, точек и других слов.";
 
+const BLOCKED_TERMS: &[&str] = &["отозв", "удал", "парол", "увол", "отмен"];
+
 fn fallback(text: &str) -> &'static str {
     let lower = text.to_lowercase();
     let has = |parts: &[&str]| parts.iter().any(|s| lower.contains(s));
-    if has(&["отозв", "удал", "парол", "увол", "отмен"]) {
+    if has(BLOCKED_TERMS) {
         "unknown"
     } else if has(&["журнал", "остатк"]) {
         "journal"
@@ -74,13 +76,9 @@ async fn infer(text: &str) -> Option<String> {
         .map(|s| s.trim().to_string())
         .filter(|s| !s.is_empty());
 
-    let client = reqwest::Client::builder()
-        .timeout(Duration::from_secs(15))
-        .redirect(reqwest::redirect::Policy::none())
-        .build()
-        .ok()?;
-
-    let mut req = client.post(&url);
+    let mut req = crate::http_client()
+        .post(&url)
+        .timeout(Duration::from_secs(15));
     if let Some(key) = api_key {
         req = req.bearer_auth(key);
     }
@@ -320,12 +318,9 @@ async fn infer_rag(body: &V) -> Option<V> {
         .ok()
         .map(|s| s.trim().to_string())
         .filter(|s| !s.is_empty());
-    let client = reqwest::Client::builder()
-        .timeout(Duration::from_secs(35))
-        .redirect(reqwest::redirect::Policy::none())
-        .build()
-        .ok()?;
-    let mut req = client.post(url);
+    let mut req = crate::http_client()
+        .post(url)
+        .timeout(Duration::from_secs(35));
     if let Some(key) = api_key {
         req = req.bearer_auth(key);
     }
@@ -372,10 +367,8 @@ pub async fn suggest(
             .ok_or(Error(503, "Н.И.К.А временно недоступна. Попробуйте позже."))?;
         return Ok(Json(reply));
     }
-    if ["отозв", "удал", "парол", "увол", "отмен"]
-        .iter()
-        .any(|w| text.to_lowercase().contains(w))
-    {
+    let lower = text.to_lowercase();
+    if BLOCKED_TERMS.iter().any(|w| lower.contains(w)) {
         return Ok(Json(json!({"topic":"unknown","engine":"Правила"})));
     }
     // A private register lookup is only available via the explicit portal check.

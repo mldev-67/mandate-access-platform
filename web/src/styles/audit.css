@@ -1,0 +1,138 @@
+.audit-panel {
+  container-type: inline-size;
+}
+.audit {
+  width: 100%;
+  table-layout: fixed;
+  border-collapse: collapse;
+  text-align: left;
+  font-size: 0.875rem;
+  font-variant-numeric: tabular-nums;
+}
+.audit :is(th, td) {
+  padding: 16px 10px;
+  overflow-wrap: anywhere;
+  vertical-align: top;
+}
+.audit th {
+  color: var(--quiet);
+  font-size: 0.812rem;
+}
+.audit td {
+  border-top: 1px solid var(--line);
+}
+.audit :is(th, td):first-child {
+  width: 8%;
+  padding-left: 0;
+  color: var(--quiet);
+}
+.audit :is(th, td):nth-child(2) {
+  width: 20%;
+}
+.audit :is(th, td):nth-child(3) {
+  width: 30%;
+}
+.audit :is(th, td):nth-child(4) {
+  width: 17%;
+}
+.audit :is(th, td):last-child {
+  padding-right: 0;
+}
+.audit td:last-child {
+  color: var(--subtle);
+}
+.audit tbody tr:hover {
+  background-color: var(--hover);
+}
+.audit-panel .actions {
+  justify-content: center;
+}
+.audit-filters {
+  display: grid;
+  gap: 10px;
+  padding: 14px 16px;
+  margin-bottom: 14px;
+  border-radius: 18px;
+  background: var(--glass);
+  border: 1px solid var(--line);
+  box-shadow: var(--shadow);
+}
+.audit-filters-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(160px, 1fr));
+  gap: 10px;
+  align-items: end;
+}
+.audit-filters label {
+  display: grid;
+  gap: 4px;
+  font-size: 0.781rem;
+  font-weight: 650;
+  color: var(--subtle);
+}
+.audit-filters :is(select, input[type='date'], input[type='text']) {
+  min-height: 40px;
+  padding: 7px 10px;
+  font-size: 0.844rem;
+}
+.audit-filters-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: center;
+  justify-content: flex-end;
+}
+.audit-filters-actions button {
+  min-height: 40px;
+  padding: 7px 14px;
+  font-size: 0.844rem;
+}
+@container (max-width:740px) {
+  .audit,
+  .audit tbody {
+    display: block;
+  }
+  .audit thead {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    clip-path: inset(50%);
+    overflow: hidden;
+  }
+  .audit tr {
+    display: grid;
+    grid-template-columns: auto 1fr;
+    gap: 5px 10px;
+    padding: 15px 0;
+  }
+  .audit tr + tr {
+    border-top: 1px solid var(--line);
+  }
+  .audit tbody tr td:nth-child(n) {
+    width: auto;
+    border: 0;
+    padding: 0;
+  }
+  .audit td:first-child::before {
+    content: '№ ';
+  }
+  .audit td:nth-child(2) {
+    text-align: right;
+    color: var(--quiet);
+  }
+  .audit td:nth-child(-n + 2) {
+    font-size: 0.812rem;
+  }
+  .audit td:nth-child(n + 3) {
+    grid-column: 1/-1;
+  }
+  .audit td[data-field] {
+    display: grid;
+    grid-template-columns: 58px 1fr;
+    font-size: 0.812rem;
+  }
+  .audit td[data-field]::before {
+    content: attr(data-field);
+    color: var(--quiet);
+  }
+}

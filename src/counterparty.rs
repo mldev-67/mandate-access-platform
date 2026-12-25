@@ -163,7 +163,7 @@ pub async fn send(
                      [Учебное уведомление портала «Север»]",
                     contract_ref.as_deref().unwrap_or("—")
                 );
-                let sent = reqwest::Client::new()
+                let sent = crate::http_client()
                     .post("http://mail:8025/api/v1/send")
                     .timeout(std::time::Duration::from_secs(4))
                     .json(&json!({

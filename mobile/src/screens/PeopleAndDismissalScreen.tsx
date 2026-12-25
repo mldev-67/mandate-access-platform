@@ -104,6 +104,9 @@ export function PeopleAndDismissalScreen() {
     <Pressable
       onPress={onPress}
       disabled={!onPress}
+      accessibilityRole={onPress ? 'checkbox' : 'text'}
+      accessibilityLabel={`${label}. ${meta}`}
+      accessibilityState={{ checked: done, disabled: !onPress }}
       style={[styles.checkRow, { borderTopColor: palette.line }]}
     >
       <Ionicons
@@ -138,6 +141,9 @@ export function PeopleAndDismissalScreen() {
       >
         <Pressable
           onPress={() => setSubTab('active')}
+          accessibilityRole="tab"
+          accessibilityLabel={`В штате (${filteredPeople.length})`}
+          accessibilityState={{ selected: subTab === 'active' }}
           style={[
             styles.segBtn,
             subTab === 'active' && {
@@ -157,6 +163,9 @@ export function PeopleAndDismissalScreen() {
         </Pressable>
         <Pressable
           onPress={() => setSubTab('dismissing')}
+          accessibilityRole="tab"
+          accessibilityLabel={`На увольнении (${filteredDismissals.length})`}
+          accessibilityState={{ selected: subTab === 'dismissing' }}
           style={[
             styles.segBtn,
             subTab === 'dismissing' && {
@@ -376,8 +385,14 @@ export function PeopleAndDismissalScreen() {
         animationType="slide"
         onRequestClose={() => setPdPerson(null)}
       >
-        <Pressable style={styles.backdrop} onPress={() => setPdPerson(null)}>
+        <Pressable
+          style={styles.backdrop}
+          onPress={() => setPdPerson(null)}
+          accessibilityRole="button"
+          accessibilityLabel="Закрыть форму смены ПДн"
+        >
           <Pressable
+            accessible={false}
             style={[
               styles.modalSheet,
               { backgroundColor: palette.sheet, borderColor: palette.line },
@@ -388,7 +403,12 @@ export function PeopleAndDismissalScreen() {
               <Text style={[styles.modalTitle, { color: palette.text }]}>
                 Смена ПДн · форма АДВ-2
               </Text>
-              <Pressable onPress={() => setPdPerson(null)} hitSlop={8}>
+              <Pressable
+                onPress={() => setPdPerson(null)}
+                hitSlop={8}
+                accessibilityRole="button"
+                accessibilityLabel="Закрыть форму смены ПДн"
+              >
                 <Ionicons name="close" size={22} color={palette.subtle} />
               </Pressable>
             </View>
@@ -414,6 +434,9 @@ export function PeopleAndDismissalScreen() {
                   <Pressable
                     key={opt}
                     onPress={() => toggleField(opt)}
+                    accessibilityRole="checkbox"
+                    accessibilityLabel={opt}
+                    accessibilityState={{ checked }}
                     style={[
                       styles.optRow,
                       {

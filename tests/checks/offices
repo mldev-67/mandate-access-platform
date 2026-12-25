@@ -1,0 +1,24 @@
+#!/bin/sh
+# Each disposable workstation joins just one branch network.
+set -eu
+cd "$(dirname "$0")/../.."
+project=$(docker inspect "$(./run ps -q vpn)" --format '{{index .Config.Labels "com.docker.compose.project"}}')
+gateway=$(./run ps -q vpn)
+test -n "$project"
+for branch in tomsk novosibirsk kemerovo; do
+    case "$branch" in
+      tomsk) profile=maria; other=novosibirsk ;;
+      novosibirsk) profile=pavel; other=kemerovo ;;
+      kemerovo) profile=vera; other=tomsk ;;
+    esac
+    peer=$(docker inspect --format "{{(index .NetworkSettings.Networks \"${project}_$other\").IPAddress}}" "$gateway")
+    db=$(docker inspect --format "{{(index .NetworkSettings.Networks \"${project}_data\").IPAddress}}" "$(./run ps -q db)")
+    docker run --rm --cap-add=NET_ADMIN --network "${project}_$branch" --entrypoint sh \
+      -v "$PWD/.local/profiles/$profile.conf:/client.conf:ro" -v "$PWD/.local/tls/ca.crt:/ca.crt:ro" \
+      -v "$PWD/tests/checks/client.sh:/connect:ro" "${project}-vpn" -ec '
+        if curl -ksS --connect-timeout 2 --max-time 3 https://vpn/ >/dev/null 2>&1; then exit 1; fi
+        if nc -z -w 2 "$1" 5432 || nc -z -w 2 "$2" 443; then exit 1; fi
+        sh /connect sh -ec "curl -fsS --cacert /ca.crt --max-time 6 https://portal.sever.net/ | grep -q root"
+      ' -- "$db" "$peer"
+    echo "PASS $branch · VPN only, no direct DB or adjacent office"
+done

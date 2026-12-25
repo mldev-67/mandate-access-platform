@@ -355,8 +355,14 @@ export function MandatesScreen() {
         animationType="slide"
         onRequestClose={() => setCreateOpen(false)}
       >
-        <Pressable style={styles.backdrop} onPress={() => setCreateOpen(false)}>
+        <Pressable
+          style={styles.backdrop}
+          onPress={() => setCreateOpen(false)}
+          accessibilityRole="button"
+          accessibilityLabel="Закрыть форму новой заявки"
+        >
           <Pressable
+            accessible={false}
             style={[styles.modalSheet, { backgroundColor: palette.sheet, borderColor: palette.line }]}
             onPress={() => {}}
           >
@@ -364,7 +370,12 @@ export function MandatesScreen() {
               <Text style={[styles.modalTitle, { color: palette.text }]}>
                 Новая заявка на МЧД
               </Text>
-              <Pressable onPress={() => setCreateOpen(false)} hitSlop={8}>
+              <Pressable
+                onPress={() => setCreateOpen(false)}
+                hitSlop={8}
+                accessibilityRole="button"
+                accessibilityLabel="Закрыть форму новой заявки"
+              >
                 <Ionicons name="close" size={22} color={palette.subtle} />
               </Pressable>
             </View>
@@ -407,8 +418,14 @@ export function MandatesScreen() {
         animationType="fade"
         onRequestClose={() => setManagerTarget(null)}
       >
-        <Pressable style={styles.backdrop} onPress={() => setManagerTarget(null)}>
+        <Pressable
+          style={styles.backdrop}
+          onPress={() => setManagerTarget(null)}
+          accessibilityRole="button"
+          accessibilityLabel="Закрыть окно согласования"
+        >
           <Pressable
+            accessible={false}
             style={[styles.modalSheet, { backgroundColor: palette.sheet, borderColor: palette.line }]}
             onPress={() => {}}
           >
@@ -449,8 +466,14 @@ export function MandatesScreen() {
         animationType="fade"
         onRequestClose={() => setReturnTarget(null)}
       >
-        <Pressable style={styles.backdrop} onPress={() => setReturnTarget(null)}>
+        <Pressable
+          style={styles.backdrop}
+          onPress={() => setReturnTarget(null)}
+          accessibilityRole="button"
+          accessibilityLabel="Закрыть окно возврата заявки"
+        >
           <Pressable
+            accessible={false}
             style={[styles.modalSheet, { backgroundColor: palette.sheet, borderColor: palette.line }]}
             onPress={() => {}}
           >

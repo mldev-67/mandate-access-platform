@@ -106,7 +106,7 @@ UNION ALL SELECT 'active_powers', count(*)::text FROM power WHERE status='active
 UNION ALL SELECT 'departments', count(*)::text FROM department
 UNION ALL SELECT 'rls_tables', count(*)::text FROM pg_tables WHERE schemaname='public' AND rowsecurity;
 "
-SHOT_DIR="$repo_root/output/report" node tests/meridian.mjs || {
+SHOT_DIR="$repo_root/output/report" node tests/e2e/meridian.mjs || {
     echo "=== API LOGS ==="
     ./run logs api --tail 40 || true
     exit 1

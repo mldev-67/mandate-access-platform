@@ -60,7 +60,7 @@ for (const signal of ['SIGINT','SIGTERM','SIGHUP']) process.once(signal, () => {
 try {
   container=docker('run','-d','--rm','--network','sever-vpn_wan','--cap-add=NET_ADMIN',
     '--entrypoint','sh','-p','127.0.0.1::8888','-v',config+':/client.conf:ro',
-    '-v',resolve(root,'tests/client.sh')+':/connect:ro','sever-vpn-vpn','/connect')
+    '-v',resolve(root,'tests/checks/client.sh')+':/connect:ro','sever-vpn-vpn','/connect')
   const endpoint=docker('port',container,'8888/tcp')
   if(!/^127\.0\.0\.1:\d+$/.test(endpoint)) throw Error('proxy')
   browser=await chromium.launch({

@@ -29,6 +29,7 @@ export function NotificationsBellButton() {
           opacity: pressed ? 0.8 : 1,
         },
       ]}
+      accessibilityRole="button"
       accessibilityLabel={`Уведомления (${unreadAlertsCount})`}
     >
       <Ionicons name="notifications-outline" size={20} color={palette.text} />
@@ -73,8 +74,14 @@ export function NotificationsModal() {
       animationType="slide"
       onRequestClose={() => setAlertsModalOpen(false)}
     >
-      <Pressable style={styles.backdrop} onPress={() => setAlertsModalOpen(false)}>
+      <Pressable
+        style={styles.backdrop}
+        onPress={() => setAlertsModalOpen(false)}
+        accessibilityRole="button"
+        accessibilityLabel="Закрыть уведомления"
+      >
         <Pressable
+          accessible={false}
           style={[
             styles.sheet,
             { backgroundColor: palette.sheet, borderColor: palette.line },
@@ -91,7 +98,12 @@ export function NotificationsModal() {
                 {isAllOrgsMode ? ' · все компании холдинга' : ''}
               </Text>
             </View>
-            <Pressable onPress={() => setAlertsModalOpen(false)} hitSlop={8}>
+            <Pressable
+              onPress={() => setAlertsModalOpen(false)}
+              hitSlop={8}
+              accessibilityRole="button"
+              accessibilityLabel="Закрыть уведомления"
+            >
               <Ionicons name="close" size={22} color={palette.subtle} />
             </Pressable>
           </View>
@@ -123,6 +135,9 @@ export function NotificationsModal() {
                 <Pressable
                   key={item.id}
                   onPress={() => handleOpenAlert(item)}
+                  accessibilityRole="button"
+                  accessibilityLabel={`${item.read ? '' : 'Непрочитанное уведомление: '}${item.title}`}
+                  accessibilityState={{ selected: !item.read }}
                   style={[
                     styles.item,
                     {

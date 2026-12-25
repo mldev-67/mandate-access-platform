@@ -59,6 +59,7 @@ export function TopBar() {
           styles.menuBtn,
           { backgroundColor: palette.surface, borderColor: palette.stroke },
         ]}
+        accessibilityRole="button"
         accessibilityLabel="Открыть меню"
       >
         <Ionicons name="menu" size={20} color={palette.text} />
@@ -92,6 +93,9 @@ export function BottomTabBar() {
           <Pressable
             key={tab.key}
             onPress={() => setActiveTab(tab.key)}
+            accessibilityRole="tab"
+            accessibilityLabel={tab.label}
+            accessibilityState={{ selected: active }}
             style={styles.tabItem}
           >
             <View
@@ -158,7 +162,12 @@ export function NavigationDrawer() {
         >
           <View style={[styles.drawerHead, { borderBottomColor: palette.line }]}>
             <BrandHeader compact />
-            <Pressable onPress={() => setDrawerOpen(false)} hitSlop={8}>
+            <Pressable
+              onPress={() => setDrawerOpen(false)}
+              hitSlop={8}
+              accessibilityRole="button"
+              accessibilityLabel="Закрыть меню"
+            >
               <Ionicons name="close" size={22} color={palette.subtle} />
             </Pressable>
           </View>
@@ -186,6 +195,9 @@ export function NavigationDrawer() {
                     setActiveTab(item.key)
                     setDrawerOpen(false)
                   }}
+                  accessibilityRole="button"
+                  accessibilityLabel={item.label}
+                  accessibilityState={{ selected: active }}
                   style={[
                     styles.drawerItem,
                     active && {
@@ -218,6 +230,10 @@ export function NavigationDrawer() {
           <View style={[styles.drawerFoot, { borderTopColor: palette.line }]}>
             <Pressable
               onPress={toggleTheme}
+              accessibilityRole="button"
+              accessibilityLabel={
+                themeMode === 'dark' ? 'Включить светлую тему' : 'Включить тёмную тему'
+              }
               style={[styles.footBtn, { backgroundColor: palette.surface, borderColor: palette.line }]}
             >
               <Ionicons
@@ -234,6 +250,8 @@ export function NavigationDrawer() {
                 setDrawerOpen(false)
                 lockApp()
               }}
+              accessibilityRole="button"
+              accessibilityLabel="Заблокировать приложение"
               style={[styles.footBtn, { backgroundColor: palette.surface, borderColor: palette.line }]}
             >
               <Ionicons name="lock-closed-outline" size={18} color={palette.link} />
@@ -241,6 +259,8 @@ export function NavigationDrawer() {
             </Pressable>
             <Pressable
               onPress={logout}
+              accessibilityRole="button"
+              accessibilityLabel="Выйти из аккаунта"
               style={[styles.footBtn, { backgroundColor: palette.redBg, borderColor: palette.redLine }]}
             >
               <Ionicons name="log-out-outline" size={18} color={palette.red} />
@@ -248,7 +268,12 @@ export function NavigationDrawer() {
             </Pressable>
           </View>
         </View>
-        <Pressable style={{ flex: 1 }} onPress={() => setDrawerOpen(false)} />
+        <Pressable
+          style={{ flex: 1 }}
+          onPress={() => setDrawerOpen(false)}
+          accessibilityRole="button"
+          accessibilityLabel="Закрыть меню"
+        />
       </View>
     </Modal>
   )

@@ -170,6 +170,9 @@ function Dialogue({ orgId }: { orgId?: string }) {
             key={prompt}
             disabled={busy}
             onPress={() => void sendMessage(prompt)}
+            accessibilityRole="button"
+            accessibilityLabel={`Быстрый вопрос: ${prompt}`}
+            accessibilityState={{ disabled: busy }}
             style={[
               styles.chip,
               { backgroundColor: palette.surface, borderColor: palette.stroke },
@@ -241,6 +244,9 @@ function Dialogue({ orgId }: { orgId?: string }) {
                       key={src.key}
                       disabled={!src.url}
                       onPress={() => src.url && openSourceUrl(src.url)}
+                      accessibilityRole={src.url ? 'link' : 'text'}
+                      accessibilityLabel={`Источник: ${src.title}`}
+                      accessibilityState={{ disabled: !src.url }}
                       style={[
                         styles.sourceRow,
                         {

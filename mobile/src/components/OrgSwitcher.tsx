@@ -33,6 +33,9 @@ export function OrgSwitcher() {
       <Pressable
         disabled={!canSwitch}
         onPress={() => setOpen(true)}
+        accessibilityRole="button"
+        accessibilityLabel={`Выбрать организацию: ${activeOrgLabel}`}
+        accessibilityState={{ disabled: !canSwitch, expanded: open }}
         style={({ pressed }) => [
           styles.trigger,
           {
@@ -61,8 +64,14 @@ export function OrgSwitcher() {
         animationType="fade"
         onRequestClose={() => setOpen(false)}
       >
-        <Pressable style={styles.backdrop} onPress={() => setOpen(false)}>
+        <Pressable
+          style={styles.backdrop}
+          onPress={() => setOpen(false)}
+          accessibilityRole="button"
+          accessibilityLabel="Закрыть выбор компании"
+        >
           <Pressable
+            accessible={false}
             style={[
               styles.sheet,
               { backgroundColor: palette.sheet, borderColor: palette.line },
@@ -80,7 +89,12 @@ export function OrgSwitcher() {
                     : 'Доступные юрлица по вашим назначениям'}
                 </Text>
               </View>
-              <Pressable onPress={() => setOpen(false)} hitSlop={8}>
+              <Pressable
+                onPress={() => setOpen(false)}
+                hitSlop={8}
+                accessibilityRole="button"
+                accessibilityLabel="Закрыть выбор компании"
+              >
                 <Ionicons name="close" size={22} color={palette.subtle} />
               </Pressable>
             </View>
@@ -92,6 +106,9 @@ export function OrgSwitcher() {
                     setSelectedOrg('all')
                     setOpen(false)
                   }}
+                  accessibilityRole="button"
+                  accessibilityLabel="Все компании холдинга"
+                  accessibilityState={{ selected: selectedOrg === 'all' }}
                   style={[
                     styles.row,
                     {
@@ -122,6 +139,9 @@ export function OrgSwitcher() {
                       setSelectedOrg(org.id)
                       setOpen(false)
                     }}
+                    accessibilityRole="button"
+                    accessibilityLabel={`Выбрать компанию ${org.title}`}
+                    accessibilityState={{ selected: active }}
                     style={[
                       styles.row,
                       {

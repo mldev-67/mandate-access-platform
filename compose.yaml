@@ -2,6 +2,7 @@ name: sever-vpn
 services:
   db:
     image: postgres:18-alpine
+    mem_limit: 1g
     environment:
       POSTGRES_PASSWORD: ${ROOT_PASS:?}
       DB_PASS: ${DB_PASS}
@@ -32,6 +33,7 @@ services:
     command: ["psql", "-X", "-v", "ON_ERROR_STOP=1", "-f", "/source.sql"]
   archive:
     image: postgres:18-alpine
+    mem_limit: 256m
     environment:
       POSTGRES_DB: archive
       POSTGRES_PASSWORD: ${ARCHIVE_ROOT_PASS:?}
@@ -47,6 +49,7 @@ services:
       retries: 20
   audit-copy:
     image: postgres:18-alpine
+    mem_limit: 128m
     depends_on:
       audit-init: {condition: service_completed_successfully}
       archive: {condition: service_healthy}
@@ -68,8 +71,8 @@ services:
       retries: 2
   keycloak:
     image: quay.io/keycloak/keycloak:26.4
+    mem_limit: 768m
     command: ["start","--import-realm"]
-    user: "0:0"
     environment:
       KC_DB: postgres
       KC_DB_URL: jdbc:postgresql://db/identity
@@ -82,10 +85,12 @@ services:
       db: {condition: service_healthy}
     networks: [data,edge]
     volumes:
+      # Runs as non-root UID 1000 (GID 0); ensure .local/realm.json is readable by 1000:0 (infra/init.mjs writes it 0600).
       - ./.local/realm.json:/opt/keycloak/data/import/sever-realm.json:ro
       - ./infra/theme:/opt/keycloak/themes/sever:ro
   mail:
     image: axllent/mailpit:v1.27
+    mem_limit: 128m
     networks: [data]
   migrate:
     build: {context: ., dockerfile: infra/api.Dockerfile}
@@ -98,6 +103,9 @@ services:
     volumes: ["./.local/users:/users:ro"]
   api:
     build: {context: ., dockerfile: infra/api.Dockerfile}
+    mem_limit: 256m
+    read_only: true
+    tmpfs: ["/tmp"]
     environment:
       DATABASE_URL: postgres://portal_web:${RUNTIME_PASS:?}@db/${SEVER_DB:-portal}
       GW_TOKEN: ${GW_TOKEN:?}
@@ -109,6 +117,7 @@ services:
       migrate: {condition: service_completed_successfully}
   backup:
     image: postgres:18-alpine
+    mem_limit: 256m
     depends_on:
       audit-init: {condition: service_completed_successfully}
       api: {condition: service_started}
@@ -131,6 +140,7 @@ services:
       retries: 3
   prometheus:
     image: prom/prometheus:v3.5.0
+    mem_limit: 256m
     networks: [monitor]
     volumes:
       - ./infra/monitor/prometheus.yml:/etc/prometheus/prometheus.yml:ro
@@ -138,6 +148,7 @@ services:
       - monitoring:/prometheus
   grafana:
     image: grafana/grafana:12.3.3
+    mem_limit: 256m
     networks: [monitor]
     environment:
       GF_SERVER_ROOT_URL: https://portal.sever.net/monitor/
@@ -161,6 +172,7 @@ services:
     volumes: ["./.local/assistant.gguf:/model.gguf:ro"]
   vpn:
     build: {context: ., dockerfile: infra/net.Dockerfile}
+    mem_limit: 128m
     cap_add: [NET_ADMIN]
     networks: [wan,edge,monitor,tomsk,novosibirsk,kemerovo]
     volumes: ["./.local/server:/keys:ro"]
@@ -172,6 +184,9 @@ services:
       retries: 10
   nginx:
     image: nginx:stable
+    mem_limit: 128m
+    read_only: true
+    tmpfs: ["/tmp", "/var/cache/nginx", "/var/run"]
     network_mode: service:vpn
     depends_on:
       vpn: {condition: service_healthy, restart: true}

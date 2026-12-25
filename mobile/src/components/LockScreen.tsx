@@ -13,7 +13,7 @@ import { SeverMark } from './SeverMark'
 import { AppButton, Banner, FormInput } from './ui'
 
 export function LockScreen() {
-  const { palette, session, unlockApp, logout } = useApp()
+  const { palette, session, appMode, unlockApp, logout } = useApp()
   const [pin, setPin] = useState('')
   const [error, setError] = useState('')
   const [bioLabel, setBioLabel] = useState('Биометрия / PIN')
@@ -40,7 +40,7 @@ export function LockScreen() {
 
   const handlePinUnlock = () => {
     setError('')
-    const res = verifyCorporatePin(pin)
+    const res = verifyCorporatePin(pin, { demoMode: appMode === 'demo' })
     if (res.success) {
       setPin('')
       unlockApp()
@@ -91,7 +91,7 @@ export function LockScreen() {
         </View>
 
         <FormInput
-          label="Корпоративный PIN (демо: 1408)"
+          label={appMode === 'demo' ? 'Корпоративный PIN (демо: 1408)' : 'Корпоративный PIN'}
           value={pin}
           onChangeText={setPin}
           keyboardType="number-pad"

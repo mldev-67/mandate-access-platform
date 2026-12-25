@@ -1,41 +1,15 @@
-# Build artifacts & dependencies
 /target/
-/vpn-app/target/
-/vpn-app/dist/
-/web/dist/
-/web/node_modules/
-node_modules/
-
-# Local secrets, certs, VPN keys, and runtime data
 /.local/
+/web/dist/
+/mobile/android/
+/mobile/ios/
+/mobile/.expo/
+/vpn-app/target/
+*.apk
+*.aab
+*.keystore
 *.env
-.env.*
-*.key
-*.pem
-*.crt
-*.csr
-*.srl
-*.conf
-passwords.json
-realm.json
-subjects.json
-profiles.json
-/output/
-
-# Binaries, installers, archives, and reports
-*.exe
-*.msi
-*.app/
-*.dmg
-*.zip
-*.tar.gz
-*.docx
-*.pdf
-*.xlsx
-MERIDIAN_LOG.md
-
-# OS junk
+.env*
+._*
 .DS_Store
-Thumbs.db
-
-!infra/nginx.conf
+node_modules/

@@ -105,6 +105,9 @@ export function AuditScreen() {
             <Pressable
               key={cat}
               onPress={() => setCategory(cat)}
+              accessibilityRole="button"
+              accessibilityLabel={`Фильтр журнала: ${AUDIT_CATEGORY_LABELS[cat]}`}
+              accessibilityState={{ selected: active }}
               style={[
                 styles.chip,
                 {

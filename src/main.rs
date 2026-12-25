@@ -14,15 +14,21 @@ use std::collections::HashMap;
 use uuid::Uuid;
 mod admin;
 mod assistant;
+#[path = "core/auth.rs"]
 mod auth;
 mod commands;
 mod counterparty;
 mod enroll;
 mod hr_moves;
+mod leave;
+#[path = "core/metrics.rs"]
 mod metrics;
+#[path = "core/notify.rs"]
 mod notify;
-mod read;
+#[path = "core/worker.rs"]
 mod worker;
+#[path = "core/read.rs"]
+mod read;
 mod workspace;
 type Result<T> = std::result::Result<T, Error>;
 struct Error(u16, &'static str);
@@ -60,6 +66,17 @@ impl From<reqwest::Error> for Error {
 }
 fn uid() -> String {
     Uuid::new_v4().to_string()
+}
+pub(crate) fn http_client() -> &'static reqwest::Client {
+    static CLIENT: std::sync::OnceLock<reqwest::Client> = std::sync::OnceLock::new();
+    CLIENT.get_or_init(|| {
+        reqwest::Client::builder()
+            .connect_timeout(std::time::Duration::from_secs(5))
+            .pool_max_idle_per_host(8)
+            .redirect(reqwest::redirect::Policy::none())
+            .build()
+            .expect("failed to build shared HTTP client")
+    })
 }
 fn digest(s: &str) -> String {
     B64.encode(Sha256::digest(s.as_bytes()))
@@ -141,7 +158,7 @@ async fn migrate(db: PgPool) -> std::result::Result<(), Box<dyn std::error::Erro
     q("select pg_advisory_xact_lock(1511)")
         .execute(&mut *tx)
         .await?;
-    sqlx::raw_sql(include_str!("schema.sql"))
+    sqlx::raw_sql(include_str!("sql/schema.sql"))
         .execute(&mut *tx)
         .await?;
     for item in serde_json::from_slice::<Vec<V>>(&std::fs::read("/users/subjects.json")?)? {
@@ -168,24 +185,24 @@ async fn migrate(db: PgPool) -> std::result::Result<(), Box<dyn std::error::Erro
     }
     let meridian = std::env::var("SEVER_DATASET").as_deref() == Ok("meridian");
     if meridian {
-        sqlx::raw_sql(include_str!("admin.sql"))
+        sqlx::raw_sql(include_str!("sql/admin.sql"))
             .execute(&mut *tx)
             .await?;
-        sqlx::raw_sql(include_str!("meridian_seed.sql"))
+        sqlx::raw_sql(include_str!("sql/meridian_seed.sql"))
             .execute(&mut *tx)
             .await?;
     } else {
-        sqlx::raw_sql(include_str!("seed.sql"))
+        sqlx::raw_sql(include_str!("sql/seed.sql"))
             .execute(&mut *tx)
             .await?;
-        sqlx::raw_sql(include_str!("admin.sql"))
+        sqlx::raw_sql(include_str!("sql/admin.sql"))
             .execute(&mut *tx)
             .await?;
     }
-    sqlx::raw_sql(include_str!("workspace.sql"))
+    sqlx::raw_sql(include_str!("sql/workspace.sql"))
         .execute(&mut *tx)
         .await?;
-    sqlx::raw_sql(include_str!("isolation.sql"))
+    sqlx::raw_sql(include_str!("sql/isolation.sql"))
         .execute(&mut *tx)
         .await?;
     tx.commit().await?;
@@ -254,6 +271,18 @@ fn routes() -> Router<PgPool> {
         .route(
             "/api/v1/orgs/{org}/hr-moves/{id}/action",
             post(hr_moves::action_hr_move),
+        )
+        .route(
+            "/api/v1/orgs/{org}/leave-requests",
+            get(leave::list).post(leave::create),
+        )
+        .route(
+            "/api/v1/orgs/{org}/leave-requests/{id}/decide",
+            post(leave::decide),
+        )
+        .route(
+            "/api/v1/orgs/{org}/leave-requests/{id}/scan",
+            get(leave::get_scan),
         )
         .route("/internal/peers", get(auth::peers).post(auth::ack))
         .route("/auth/login", get(auth::start))

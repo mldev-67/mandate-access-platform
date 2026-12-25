@@ -51,23 +51,23 @@ until ./run exec -T vpn curl -sf http://keycloak:8080/realms/sever/.well-known/o
     if [ "$i" -gt 90 ]; then echo 'Не дождались Keycloak' >&2; exit 1; fi
     sleep 2
 done
-./tests/isolation.sh
-./tests/audit-sql.sh
+./tests/checks/isolation.sh
+./tests/checks/audit-sql.sh
 if [ "$suite" = quick ]; then
-    ./tests/offices
-    node tests/services.mjs
+    ./tests/checks/offices
+    node tests/e2e/services.mjs
 elif [ "$suite" = business ]; then
-    ./tests/offices
-    node tests/services.mjs
-    node tests/card.mjs
-    node tests/supply.mjs
-    RESTART_VPN=yes node tests/vpn.mjs
+    ./tests/checks/offices
+    node tests/e2e/services.mjs
+    node tests/e2e/card.mjs
+    node tests/e2e/supply.mjs
+    RESTART_VPN=yes node tests/e2e/vpn.mjs
 else
-    RESTART_TEST=yes node tests/flow.mjs
-    node tests/admin.mjs
-    node tests/race.mjs
+    RESTART_TEST=yes node tests/e2e/flow.mjs
+    node tests/e2e/admin.mjs
+    node tests/e2e/race.mjs
     CHECK_T15=yes ./infra/backup/rehearse
-    node tests/workspace.mjs
-    node tests/audit.mjs
+    node tests/e2e/workspace.mjs
+    node tests/e2e/audit.mjs
 fi
 echo "PASS $suite"

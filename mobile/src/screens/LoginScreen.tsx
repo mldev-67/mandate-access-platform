@@ -88,7 +88,10 @@ export function LoginScreen() {
                 styles.themeBtn,
                 { backgroundColor: palette.surface, borderColor: palette.stroke },
               ]}
-              accessibilityLabel="Сменить тему"
+              accessibilityRole="button"
+              accessibilityLabel={
+                themeMode === 'dark' ? 'Включить светлую тему' : 'Включить тёмную тему'
+              }
             >
               <Ionicons
                 name={themeMode === 'dark' ? 'sunny-outline' : 'moon-outline'}
@@ -101,7 +104,12 @@ export function LoginScreen() {
           <Card>
             <View style={styles.vpnRow}>
               <Badge label={vpnLabel} tone={vpnTone} />
-              <Pressable onPress={() => void checkVpn()} hitSlop={8}>
+              <Pressable
+                onPress={() => void checkVpn()}
+                hitSlop={8}
+                accessibilityRole="button"
+                accessibilityLabel="Проверить подключение VPN"
+              >
                 <Ionicons name="refresh" size={18} color={palette.link} />
               </Pressable>
             </View>
@@ -114,6 +122,9 @@ export function LoginScreen() {
             >
               <Pressable
                 onPress={() => setAppMode('demo')}
+                accessibilityRole="tab"
+                accessibilityLabel="Демо-режим"
+                accessibilityState={{ selected: appMode === 'demo' }}
                 style={[
                   styles.modeBtn,
                   appMode === 'demo' && {
@@ -133,6 +144,9 @@ export function LoginScreen() {
               </Pressable>
               <Pressable
                 onPress={() => setAppMode('live')}
+                accessibilityRole="tab"
+                accessibilityLabel="Реальный API"
+                accessibilityState={{ selected: appMode === 'live' }}
                 style={[
                   styles.modeBtn,
                   appMode === 'live' && {
@@ -192,6 +206,9 @@ export function LoginScreen() {
               <View style={styles.factorRow}>
                 <Pressable
                   onPress={() => setSecondFactor('totp')}
+                  accessibilityRole="radio"
+                  accessibilityLabel="Второй фактор: TOTP-код"
+                  accessibilityState={{ checked: secondFactor === 'totp' }}
                   style={[
                     styles.factorBtn,
                     {
@@ -209,6 +226,9 @@ export function LoginScreen() {
                 </Pressable>
                 <Pressable
                   onPress={() => setSecondFactor('hardware_key')}
+                  accessibilityRole="radio"
+                  accessibilityLabel="Второй фактор: аппаратный ключ"
+                  accessibilityState={{ checked: secondFactor === 'hardware_key' }}
                   style={[
                     styles.factorBtn,
                     {
@@ -266,6 +286,8 @@ export function LoginScreen() {
                   <Pressable
                     key={item.role}
                     onPress={() => loginDemo(item.role)}
+                    accessibilityRole="button"
+                    accessibilityLabel={`Войти в демо как ${ROLE_LABELS[item.role]}`}
                     style={({ pressed }) => [
                       styles.roleTile,
                       {

@@ -5,22 +5,27 @@ on:
     branches: [main]
   pull_request:
 
+permissions:
+  contents: read
+
 jobs:
   rust:
-    name: Rust (fmt, test, clippy)
+    name: Rust checks
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: rustfmt, clippy
-      - uses: Swatinem/rust-cache@v2
-      - run: cargo fmt --check
-      - run: cargo test --locked
-      - run: cargo clippy --locked --all-targets -- -D warnings
+      - name: Check formatting
+        run: cargo fmt --check
+      - name: Run clippy
+        run: cargo clippy --locked --all-targets -- -D warnings
+      - name: Run tests
+        run: cargo test --locked
 
   web:
-    name: Web (typecheck & build)
+    name: Web portal
     runs-on: ubuntu-latest
     defaults:
       run:
@@ -33,10 +38,12 @@ jobs:
           cache: npm
           cache-dependency-path: web/package-lock.json
       - run: npm ci
+      - run: npm run lint
+      - run: npm test
       - run: npm run build
 
   mobile:
-    name: Mobile (typecheck)
+    name: Mobile app
     runs-on: ubuntu-latest
     defaults:
       run:
@@ -50,3 +57,46 @@ jobs:
           cache-dependency-path: mobile/package-lock.json
       - run: npm ci
       - run: npm run typecheck
+      - run: npm test
+
+  hygiene:
+    name: Repository hygiene
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Check shell script syntax
+        run: |
+          set -euo pipefail
+          for f in infra/audit/sync.sh tests/accept tests/accept-meridian tests/checks/*.sh; do
+            sh -n "$f"
+          done
+      - name: Check test script syntax
+        run: |
+          set -euo pipefail
+          for f in tests/demo.mjs tests/e2e/*.mjs; do
+            node --check "$f"
+          done
+      - name: Check no tracked local/env/key files
+        run: |
+          set -euo pipefail
+          if git ls-files | grep -E '(^|/)\.local/|(^|/)\.env($|\.)|\.env$|\.(pem|key|keystore|p12|jks)$' | grep -vE '(^|/)\.env\.example$'; then
+            echo "Error: forbidden local/env/key file is tracked in git." >&2
+            exit 1
+          fi
+      - name: Check no private keys committed
+        run: |
+          set -euo pipefail
+          if git grep -nE 'BEGIN ([A-Z ]+ )?PRIVATE KEY' -- ':!.github/workflows/ci.yml'; then
+            echo "Error: private key material detected in tracked files." >&2
+            exit 1
+          fi
+      - name: Check no oswald references remain
+        run: |
+          set -euo pipefail
+          if git grep -in 'oswald' -- ':!.github/workflows/ci.yml'; then
+            echo "Error: removed oswald font reference found." >&2
+            exit 1
+          fi

@@ -16,14 +16,34 @@ export interface UnlockResult {
 
 const DEFAULT_DEMO_PIN = '1408'
 
+interface LocalAuthModule {
+  hasHardwareAsync?: () => Promise<boolean>
+  isEnrolledAsync?: () => Promise<boolean>
+  authenticateAsync?: (opts: {
+    promptMessage: string
+    fallbackLabel?: string
+  }) => Promise<{ success: boolean }>
+}
+
+async function resolveLocalAuthModule(): Promise<LocalAuthModule | undefined> {
+  const injected = (globalThis as Record<string, unknown>).__SEVER_LOCAL_AUTH__ as
+    | LocalAuthModule
+    | undefined
+  if (injected) return injected
+
+  try {
+    const mod = (await import('expo-local-authentication')) as LocalAuthModule & {
+      default?: LocalAuthModule
+    }
+    return mod?.authenticateAsync || mod?.hasHardwareAsync ? mod : mod?.default
+  } catch {
+    return undefined
+  }
+}
+
 export async function getBiometricCapability(): Promise<BiometricCapability> {
   try {
-    const loader = (globalThis as Record<string, unknown>).__SEVER_LOCAL_AUTH__ as
-      | {
-          hasHardwareAsync?: () => Promise<boolean>
-          isEnrolledAsync?: () => Promise<boolean>
-        }
-      | undefined
+    const loader = await resolveLocalAuthModule()
 
     if (loader?.hasHardwareAsync && loader?.isEnrolledAsync) {
       const hasHw = await loader.hasHardwareAsync()
@@ -40,14 +60,7 @@ export async function getBiometricCapability(): Promise<BiometricCapability> {
 
 export async function authenticateBiometric(): Promise<UnlockResult> {
   try {
-    const loader = (globalThis as Record<string, unknown>).__SEVER_LOCAL_AUTH__ as
-      | {
-          authenticateAsync?: (opts: {
-            promptMessage: string
-            fallbackLabel?: string
-          }) => Promise<{ success: boolean }>
-        }
-      | undefined
+    const loader = await resolveLocalAuthModule()
 
     if (loader?.authenticateAsync) {
       const res = await loader.authenticateAsync({
@@ -61,23 +74,57 @@ export async function authenticateBiometric(): Promise<UnlockResult> {
       }
     }
   } catch {
-    // Safe fallback
+    // Fail closed below when native biometric module throws
   }
 
   return {
-    success: true,
+    success: false,
     method: 'biometric',
+    error: 'Биометрия недоступна на этом устройстве. Введите корпоративный PIN-код.',
   }
 }
 
-export function verifyCorporatePin(input: string): UnlockResult {
+export interface VerifyPinOptions {
+  expectedPin?: string
+  demoMode?: boolean
+}
+
+export function verifyCorporatePin(input: string, options?: VerifyPinOptions): UnlockResult {
   const cleaned = input.trim()
-  if (cleaned === DEFAULT_DEMO_PIN || (cleaned.length >= 4 && /^\d{4,6}$/.test(cleaned))) {
-    return { success: true, method: 'pin' }
+
+  if (options?.expectedPin !== undefined) {
+    const expected = options.expectedPin.trim()
+    if (!expected) {
+      return {
+        success: false,
+        method: 'pin',
+        error: 'Корпоративный PIN не настроен. Выполните повторный вход.',
+      }
+    }
+    if (cleaned === expected) {
+      return { success: true, method: 'pin' }
+    }
+    return {
+      success: false,
+      method: 'pin',
+      error: 'Неверный корпоративный PIN-код.',
+    }
   }
+
+  if (options?.demoMode === true) {
+    if (cleaned === DEFAULT_DEMO_PIN) {
+      return { success: true, method: 'pin' }
+    }
+    return {
+      success: false,
+      method: 'pin',
+      error: 'Неверный демо PIN-код (в демо используется 1408).',
+    }
+  }
+
   return {
     success: false,
     method: 'pin',
-    error: 'Введите 4–6 цифр PIN-кода (в демо подходит 1408).',
+    error: 'Корпоративный PIN не настроен. Выполните повторный вход.',
   }
 }

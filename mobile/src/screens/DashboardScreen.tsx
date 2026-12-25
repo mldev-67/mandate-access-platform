@@ -155,6 +155,9 @@ export function DashboardScreen() {
                   <Pressable
                     key={mode}
                     onPress={() => setFnsMode(mode)}
+                    accessibilityRole="button"
+                    accessibilityLabel={`Режим шлюза ФНС: ${FNS_MODE_LABELS[mode]}`}
+                    accessibilityState={{ selected: active }}
                     style={[
                       styles.fnsBtn,
                       {

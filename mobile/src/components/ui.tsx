@@ -124,6 +124,10 @@ export function KpiCard({
   return (
     <Pressable
       onPress={onPress}
+      disabled={!onPress}
+      accessibilityRole={onPress ? 'button' : 'summary'}
+      accessibilityLabel={`${label}: ${value}. ${sub}`}
+      accessibilityState={{ selected: active, disabled: !onPress }}
       style={({ pressed }) => [
         styles.kpiCard,
         {
@@ -194,6 +198,9 @@ export function AppButton({
     <Pressable
       disabled={disabled || loading}
       onPress={onPress}
+      accessibilityRole="button"
+      accessibilityLabel={label}
+      accessibilityState={{ disabled: !!(disabled || loading), busy: !!loading }}
       style={({ pressed }) => [
         styles.button,
         {
@@ -245,7 +252,12 @@ export function SearchField({
         clearButtonMode="while-editing"
       />
       {value.length > 0 && (
-        <Pressable onPress={() => onChangeText('')} hitSlop={8}>
+        <Pressable
+          onPress={() => onChangeText('')}
+          hitSlop={8}
+          accessibilityRole="button"
+          accessibilityLabel="Очистить поиск"
+        >
           <Ionicons name="close-circle" size={18} color={palette.quiet} />
         </Pressable>
       )}
